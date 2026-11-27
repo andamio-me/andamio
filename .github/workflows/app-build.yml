@@ -273,7 +273,13 @@ jobs:
           done
           { echo "files<<EOF"; printf '%s' "$files"; echo "EOF"; echo "flags=$flags"; } >> "$GITHUB_OUTPUT"
 
+      # Runner propio (tools/runner.sh): el driver docker construye con el dockerd de la máquina,
+      # cuyas capas quedan entre corridas. Esa es la caché: local, nada que subir a GitHub (desde una
+      # conexión de casa, subir la caché de Actions tarda más que el build). En los runners de
+      # GitHub la máquina es nueva cada vez: BuildKit en contenedor y la caché de Actions.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver: ${{ runner.environment == 'self-hosted' && 'docker' || 'docker-container' }}
       - uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -296,15 +302,17 @@ jobs:
           secret-files: ${{ steps.bs.outputs.files }}
           load: true
           tags: ${{ steps.meta.outputs.registry }}/${{ inputs.image }}:${{ steps.meta.outputs.tag }}
-          cache-from: type=gha,scope=${{ inputs.image }}
-          cache-to: type=gha,mode=max,scope=${{ inputs.image }}
+          cache-from: ${{ runner.environment != 'self-hosted' && format('type=gha,scope={0}', inputs.image) || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && format('type=gha,mode=max,scope={0}', inputs.image) || '' }}
 
       # La base de vulnerabilidades de Trivy, guardada entre corridas (se renueva a diario): bajarla
-      # en cada deploy son decenas de segundos.
+      # en cada deploy son decenas de segundos. En un runner propio ~/.cache/trivy ya persiste.
       - name: Fecha (para la caché de Trivy)
+        if: runner.environment != 'self-hosted'
         id: day
         run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - name: Caché de la base de Trivy
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v6
         with:
           path: ~/.cache/trivy
@@ -343,8 +351,8 @@ jobs:
           secret-files: ${{ steps.bs.outputs.files }}
           load: true
           tags: ${{ steps.meta.outputs.registry }}/${{ inputs.image }}-migrate:${{ steps.meta.outputs.tag }}
-          cache-from: type=gha,scope=${{ inputs.image }}
-          cache-to: type=gha,mode=max,scope=${{ inputs.image }}-migrate
+          cache-from: ${{ runner.environment != 'self-hosted' && format('type=gha,scope={0}', inputs.image) || '' }}
+          cache-to: ${{ runner.environment != 'self-hosted' && format('type=gha,mode=max,scope={0}-migrate', inputs.image) || '' }}
 
       # Solo informa: corre una vez por deploy, en la red interna, y lleva el CLI de
       # Prisma con sus dependencias de build. Queda en el log, no bloquea.
@@ -367,6 +375,15 @@ jobs:
       - name: Caché de Trivy legible
         if: always()
         run: sudo chown -R "$(id -u):$(id -g)" ~/.cache/trivy 2> /dev/null || true
+
+      # Runner propio: la imagen ya quedó en GHCR (o no pasó el escaneo); que no se acumule una por
+      # deploy en el disco de la máquina. Las capas de la caché siguen (docker builder prune las limpia).
+      - name: Limpiar imágenes locales
+        if: always() && runner.environment == 'self-hosted'
+        env:
+          IMAGE: ${{ steps.meta.outputs.registry }}/${{ inputs.image }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: docker image rm "$IMAGE:$TAG" "$IMAGE-migrate:$TAG" > /dev/null 2>&1 || true
 
   deploy:
     name: Desplegar en el VPS

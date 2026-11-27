@@ -47,8 +47,8 @@ while read -r id restart name state health policy project service; do
   # que sus reinicios suben entre un chequeo y el siguiente.
   if [ -n "${restarts[$id]:-}" ] && [ "$restart" -gt "${restarts[$id]}" ]; then
     now[$key]=$(L "se cae y se reinicia una y otra vez ($restart reinicios)" "keeps crashing and restarting ($restart restarts)")
-  elif [ "$state" = running ] && [ "$health" != unhealthy ]; then
-    ok[$key]=1
+  elif { [ "$state" = running ] && [ "$health" != unhealthy ]; } || [ "$state" = paused ]; then
+    ok[$key]=1   # paused: pausa intencional (el backup pausa un instante para copiar), no una caída
   elif [ "$state" != running ]; then
     now[$key]=$(L "no está corriendo ($state)" "isn't running ($state)")
   else

@@ -16,6 +16,11 @@ AuthorizedKeysFile .ssh/authorized_keys /etc/ssh/deploy_keys/%u
 MaxAuthTries 4
 LoginGraceTime 20
 MaxStartups 10:30:60
+# Una conexión no necesita abrir muchas sesiones a la vez (default 10).
+MaxSessions 4
+# VERBOSE registra la huella de la llave que autenticó cada login: sirve para auditoría
+# (quién entró con qué llave) y para que fail2ban distinga intentos.
+LogLevel VERBOSE
 # Sesiones colgadas se cierran solas (sin respuesta durante 10 min).
 ClientAliveInterval 300
 ClientAliveCountMax 2
