@@ -32,6 +32,23 @@ andamio app rollback <nombre>    # volver al deploy exitoso anterior
 andamio app stop|start <nombre>  # apagarla sin borrar nada / volver
 ~~~
 
+### Sin GitHub Actions (sin minutos, o con la PC apagada)
+~~~bash
+andamio app deploy <nombre> --build    # construye en el servidor lo último de su rama y despliega
+andamio app build-log <nombre>         # el log del último build (si cerraste la terminal)
+~~~
+Los mismos controles que el pipeline (gitleaks, etapa `test`, Trivy). Tu máquina solo sube el
+código; el build sigue aunque la apagues. Ver [0039](../decisions/0039-build-en-el-servidor.md).
+
+## Traer una base de otro lado (Railway, Render, Supabase...)
+~~~bash
+andamio app db import <nombre>             # pide la URL pública de origen, oculta; compara filas
+andamio app db import <nombre> --replace   # si la base de la app ya tiene tablas (guarda una copia antes)
+andamio app migrate-baseline <nombre>      # Prisma: si la base vino sin _prisma_migrations (P3005)
+~~~
+Importa con la app apagada o sin tráfico, y vuelve a importar al cortar si el origen siguió
+recibiendo escrituras. Después del baseline, `migrate` en `app.yml` corre solo las migraciones nuevas.
+
 ## Variables y secretos
 ~~~bash
 andamio app secret set <nombre> <CLAVE>            # cifra, commit, push y aplica (reinicia la app)

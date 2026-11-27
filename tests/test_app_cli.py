@@ -77,6 +77,15 @@ def app(copy, env, *args: str) -> subprocess.CompletedProcess:
     (["create", "nueva", "--repo", "yo/x", "--dir", "b", "--watch", "a b"], "Ruta inválida"),
     (["source", "web", "--dir", "backend"], "es la única app de su repo"),
     (["source", "noexiste"], "No existe la app noexiste"),
+    # Build en el servidor y la base
+    (["deploy", "web", "--build", "zz"], "Commit inválido"),
+    (["deploy", "web", "--build", "abcdef1", "otro"], "Opción desconocida"),
+    (["deploy", "web", "--otro"], "Opción desconocida"),
+    (["build-log", "noexiste"], "No existe la app noexiste"),
+    (["db", "import", "noexiste"], "No existe la app noexiste"),
+    (["db", "import", "web", "--borrar"], "Opción desconocida"),
+    (["db", "import", "web"], "no tiene base"),
+    (["migrate-baseline", "web"], "no tiene base"),
 ])
 def test_rejected_before_touching_anything(fake_copy, env, args, error):
     r = app(fake_copy, env, *args)

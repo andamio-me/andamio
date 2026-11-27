@@ -111,6 +111,13 @@ usage() {
   andamio app logs <nombre> [--worker]
   andamio app restart <nombre>               (reinicia sus contenedores, misma versión)
   andamio app deploy <nombre>                (despliega de nuevo lo último de main que salió bien, sin push)
+  andamio app deploy <nombre> --build [<commit>]   (construye en el servidor, sin GitHub Actions; sin
+                                             commit, lo último de su rama. Sigue aunque cierres la terminal)
+  andamio app build-log <nombre>             (el log del último build en el servidor; lo sigue si corre)
+  andamio app db import <nombre> [--replace] (trae una base PostgreSQL de otro lado: Railway, Render...;
+                                             la URL se pide oculta. Compara las filas al terminar)
+  andamio app migrate-baseline <nombre>      (Prisma: marca como aplicadas las migraciones que la base
+                                             ya tiene, para activar migrate en una base importada)
   andamio app rollback <nombre> [<commit>]   (volver a un deploy anterior; sin commit, al penúltimo)
   andamio app restore <nombre> [<respaldo>|latest]   (su base y carpetas, como en ese respaldo)
   andamio app revert <nombre> <commit>       (deshace un cambio de su configuración: RAM, dominios, tareas...)
@@ -149,6 +156,13 @@ usage() {
   andamio app logs <name> [--worker]
   andamio app restart <name>                 (restarts its containers, same version)
   andamio app deploy <name>                  (deploys main's latest successful build again, no push)
+  andamio app deploy <name> --build [<commit>]   (builds on the server, no GitHub Actions; no commit:
+                                             its branch's latest. Keeps going if you close the terminal)
+  andamio app build-log <name>               (the last server build's log; follows it if running)
+  andamio app db import <name> [--replace]   (brings a PostgreSQL database from elsewhere: Railway,
+                                             Render...; the URL is asked hidden. Compares rows at the end)
+  andamio app migrate-baseline <name>        (Prisma: marks the migrations the database already has as
+                                             applied, to turn on migrate for an imported database)
   andamio app rollback <name> [<commit>]     (back to an earlier deploy; no commit: the one before)
   andamio app restore <name> [<backup>|latest]   (its database and folders, as in that backup)
   andamio app revert <name> <commit>         (undoes a change to its configuration: RAM, domains, tasks...)
@@ -442,17 +456,26 @@ pipeline_sha() {
       || git -C "$INFRA" log -1 --format=%H -- .github/workflows/app-build.yml
     return
   fi
-  local refs tag sha
+  local last; last=$(pipeline_tags | tail -n 1)
+  [ -n "$last" ] || die "$(L "$PIPELINE_REPO no tiene versiones del pipeline (tags app-build-v*)" \
+                             "$PIPELINE_REPO has no pipeline versions (app-build-v* tags)")"
+  echo "${last%% *}"
+}
+# Las versiones publicadas del pipeline público: "commit tag" por línea, de la más vieja a la más
+# nueva. Un tag anotado apunta a sí mismo: su commit es la línea ^{}.
+pipeline_tags() {
+  local refs
   refs=$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags "https://github.com/$PIPELINE_REPO.git" 'app-build-v*' 2> /dev/null) \
     || die "$(L "No pude consultar las versiones del pipeline en $PIPELINE_REPO (¿sin internet, o el repo no es público?)" \
                "Couldn't look up the pipeline versions in $PIPELINE_REPO (no internet, or the repo isn't public?)")"
-  tag=$(sed -E 's#.*refs/tags/##; s#\^\{\}$##' <<< "$refs" | sort -uV | tail -1)
-  [ -n "$tag" ] || die "$(L "$PIPELINE_REPO no tiene versiones del pipeline (tags app-build-v*)" \
-                            "$PIPELINE_REPO has no pipeline versions (app-build-v* tags)")"
-  # Un tag anotado apunta a sí mismo: su commit es la línea ^{}.
-  sha=$(awk -v t="refs/tags/$tag^{}" '$2 == t { print $1 }' <<< "$refs")
-  [ -n "$sha" ] || sha=$(awk -v t="refs/tags/$tag" '$2 == t { print $1 }' <<< "$refs")
-  echo "$sha"
+  awk '{ t = $2; sub("^refs/tags/", "", t)
+         if (t ~ /\^\{\}$/) { sub(/\^\{\}$/, "", t); d[t] = $1 } else p[t] = $1 }
+       END { for (t in p) print ((t in d) ? d[t] : p[t]), t }' <<< "$refs" | sort -k2,2V
+}
+# El nombre de una versión del pipeline (app-build-vN), o su commit corto si no es una publicada.
+pipeline_name() {  # pipeline_name <commit> <salida de pipeline_tags>
+  local t; t=$(awk -v s="$1" '$1 == s { print $2 }' <<< "$2" | tail -n 1)
+  echo "${t:-${1:0:8}}"
 }
 
 # Sube al repo de la app lo que le falte para desplegarse: el Dockerfile generado y el
@@ -938,13 +961,36 @@ app_ci_update() {
   [ ${#names[@]} -gt 0 ] || die "$(L "No hay apps" "No apps")"
   # La versión que ya está en GitHub (la que el pipeline de las apps puede usar): la última
   # publicada del público, o el main de esta copia.
+  local tags="" main
   if [ "$PIPELINE_REPO" = "$INSTANCE_REPO" ]; then
     git -C "$INFRA" fetch -q origin main
     sha=$(git -C "$INFRA" rev-parse origin/main)
+    echo "Pipeline: $PIPELINE_REPO @ ${sha:0:8} (main)"
   else
-    sha=$(pipeline_sha)
+    tags=$(pipeline_tags)
+    [ -n "$tags" ] || die "$(L "$PIPELINE_REPO no tiene versiones del pipeline (tags app-build-v*)" "$PIPELINE_REPO has no pipeline versions (app-build-v* tags)")"
+    sha=$(tail -n 1 <<< "$tags" | cut -d' ' -f1)
+    echo "Pipeline: $PIPELINE_REPO @ $(pipeline_name "$sha" "$tags") (${sha:0:8}), $(L "la última versión publicada" "the latest published version")"
+    # Las apps usan solo versiones publicadas (tags), nunca main: un cambio a app-build.yml que
+    # llegó a main sin tag no lo ve nadie. Con el clon de publicación a mano, se sabe si es el caso.
+    main=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$PIPELINE_REPO.git" refs/heads/main 2> /dev/null | cut -f1)
+    if [ -n "$main" ] && [ "$main" != "$sha" ]; then
+      local pub=$PROJECTS/${PIPELINE_REPO##*/} pending=""
+      if git -C "$pub" cat-file -e "$sha^{commit}" 2> /dev/null && git -C "$pub" fetch -q origin main 2> /dev/null; then
+        pending=$(git -C "$pub" log --format='%h %s' "$sha..origin/main" -- .github/workflows/app-build.yml)
+        if [ -n "$pending" ]; then
+          echo "⚠ $(L "main de $PIPELINE_REPO tiene cambios en app-build.yml que todavía no son una versión:" "$PIPELINE_REPO's main has app-build.yml changes that aren't a version yet:")"
+          sed 's/^/    /' <<< "$pending"
+          if [ -x "$INFRA/tools/publicar.sh" ]; then
+            L "  Las apps no los ven hasta que publiques un tag: tools/publicar.sh --tag" "  Apps won't see them until you publish a tag: tools/publicar.sh --tag"
+          else
+            L "  Las apps no los ven hasta que se publique un tag app-build-vN nuevo." "  Apps won't see them until a new app-build-vN tag is published."
+          fi
+          echo
+        fi
+      fi
+    fi
   fi
-  echo "Pipeline: $PIPELINE_REPO @ ${sha:0:8}"
   ask "$(L "¿Desplegar cada app ahora con el pipeline nuevo? Si no, lo usa en su próximo push" \
            "Deploy each app now with the new pipeline? Otherwise it's used on its next push")" n && skip=""
   for n in "${names[@]}"; do
@@ -954,13 +1000,15 @@ app_ci_update() {
       L "  ! $n: no pude clonar $repo ($br)" "  ! $n: couldn't clone $repo ($br)"; echo; rm -rf "$tmp"; continue
     fi
     change=$(forge ci-repin "$tmp/r" "$PIPELINE_REPO" "$sha")
+    local now new; new=$(pipeline_name "$sha" "$tags")
     if [ -z "$change" ]; then
-      L "  ✓ $n: ya está al día" "  ✓ $n: already up to date"; echo
+      L "  ✓ $n: ya está al día ($new)" "  ✓ $n: already up to date ($new)"; echo
     else
+      now=$(pipeline_name "${change%% *}" "$tags")
       git -C "$tmp/r" add -A .github/workflows
-      git -C "$tmp/r" commit -qm "andamio: pipeline ${change%% *} -> ${sha:0:8}$skip"
+      git -C "$tmp/r" commit -qm "andamio: pipeline $now -> $new$skip"
       if git -C "$tmp/r" push -q 2> /dev/null; then
-        L "  ✓ $n: ${change:0:8} → ${sha:0:8}${skip:+ (sin desplegar)}" "  ✓ $n: ${change:0:8} → ${sha:0:8}${skip:+ (not deployed)}"; echo
+        L "  ✓ $n: $now → $new${skip:+ (sin desplegar)}" "  ✓ $n: $now → $new${skip:+ (not deployed)}"; echo
       else
         # La rama solo acepta PRs: el cambio va en uno (al mergearlo, rige y despliega).
         local prb="andamio/pipeline-${sha:0:8}" url
@@ -1394,6 +1442,9 @@ app_deploy() {
   local name=${1:-}; [ -n "$name" ] || usage; valid_name "$name"
   local f=$INFRA/apps/$name/app.yml
   [ -f "$f" ] || no_app "$name"
+  shift
+  if [ "${1:-}" = --build ]; then shift; app_build "$name" "$@"; return; fi
+  [ $# = 0 ] || die "$(L "Opción desconocida: $1" "Unknown option: $1")"
   local repo target sha title
   local wf br; read -r repo br wf <<< "$(app_ci "$f" "$name")"
   # Lo último de main que se construyó bien (su imagen existe): el mismo deploy sin caída de siempre.
@@ -1408,6 +1459,114 @@ for r in json.load(sys.stdin):
   echo "$(L "Despliega" "Deploys"): ${sha:0:7}  «$title»"
   confirm "$(L "¿Desplegar $name ahora?" "Deploy $name now?")" ANDAMIO_DEPLOY_OK
   ssh -n "$SERVER" "/srv/andamio/infra/scripts/deploy-app.sh $name $sha ${sha:0:7}"
+}
+
+# Los scripts del servidor salen de /srv/andamio/infra (un clon de esta copia): al día antes de
+# usar uno nuevo (build-app.sh, app-db.sh). El mismo candado que deploy-app.sh.
+SERVER_PULL="flock /srv/andamio/infra/.git/andamio-pull.lock git -C /srv/andamio/infra pull --ff-only -q origin main"
+
+# andamio app deploy <nombre> --build [<commit>]: construye en el servidor (scripts/build-app.sh),
+# sin GitHub Actions: ni minutos ni runner propio. Tu máquina solo manda el código (un git bundle,
+# con todo el historial para gitleaks, unos segundos); si después cierras la terminal o apagas la
+# PC, el build y el deploy siguen. Los mismos controles que el pipeline (gitleaks, etapa test,
+# Trivy) y el mismo deploy sin caída.
+app_build() {  # app_build <nombre> [<commit>]
+  local name=$1 ref=${2:-} repo br wf tmp sha title
+  [ -z "$ref" ] || [[ $ref =~ ^[0-9a-f]{7,40}$ ]] || die "$(L "Commit inválido: $ref" "Invalid commit: $ref")"
+  [ $# -le 2 ] || die "$(L "Opción desconocida: $3" "Unknown option: $3")"
+  grep -qx 'stopped: true' "$INFRA/apps/$name/app.yml" && die "$(L "$name está detenida: andamio app start $name" "$name is stopped: andamio app start $name")"
+  read -r repo br wf <<< "$(app_ci "$INFRA/apps/$name/app.yml" "$name")"
+  tmp=$(mktemp -d)
+  step "$(L "Código de $repo ($br)" "Code from $repo ($br)")"
+  git clone -q --branch "$br" "$(forge clone-url "$repo")" "$tmp/r" \
+    || { rm -rf "$tmp"; die "$(L "No pude clonar $repo ($br)" "Couldn't clone $repo ($br)")"; }
+  if ! sha=$(git -C "$tmp/r" rev-parse --verify -q "${ref:-HEAD}^{commit}"); then
+    rm -rf "$tmp"; die "$(L "El commit $ref no está en $br de $repo" "Commit $ref isn't in $repo's $br")"
+  fi
+  title=$(git -C "$tmp/r" log -1 --format=%s "$sha")
+  echo "$(L "Construye en el servidor" "Builds on the server"): ${sha:0:7}  «${title:0:80}»"
+  if ! (confirm "$(L "¿Construir y desplegar $name en el servidor?" "Build and deploy $name on the server?")" ANDAMIO_DEPLOY_OK); then
+    rm -rf "$tmp"; die "$(L Cancelado Cancelled)"
+  fi
+  git -C "$tmp/r" bundle create "$tmp/app.bundle" "$br" > /dev/null 2>&1 \
+    || { rm -rf "$tmp"; die "$(L "No pude empaquetar el código" "Couldn't pack the code")"; }
+  step "$(L "Subiendo el código" "Uploading the code") ($(du -h "$tmp/app.bundle" | cut -f1))"
+  if ! ssh "$SERVER" "$SERVER_PULL && /srv/andamio/infra/scripts/build-app.sh $name $sha" < "$tmp/app.bundle"; then
+    rm -rf "$tmp"; die "$(L "El servidor no aceptó el build (la causa, arriba)" "The server didn't accept the build (cause above)")"
+  fi
+  rm -rf "$tmp"
+  L "  Puedes cerrar la terminal: el build sigue en el servidor. Para volver a verlo: andamio app build-log $name" \
+    "  You can close the terminal: the build keeps going on the server. To see it again: andamio app build-log $name"
+  echo
+  ssh -n "$SERVER" "/srv/andamio/infra/scripts/build-app.sh --follow $name" \
+    || die "$(L "El build o el deploy falló (la causa, arriba). Sigue corriendo la versión anterior." "The build or the deploy failed (cause above). The previous version keeps running.")"
+  echo "✓ $(L "$name desplegada (construida en el servidor)" "$name deployed (built on the server)")"
+}
+
+app_build_log() {
+  local name=${1:-}; [ -n "$name" ] || usage; valid_name "$name"
+  [ -f "$INFRA/apps/$name/app.yml" ] || no_app "$name"
+  ssh -n "$SERVER" "/srv/andamio/infra/scripts/build-app.sh --follow $name"
+}
+
+# andamio app db import <nombre> [--replace]: trae una base PostgreSQL de otro lado (Railway,
+# Render, Supabase, otro servidor) a la de la app (scripts/app-db.sh, en el servidor). La URL se
+# pide oculta y viaja por SSH en stdin: no queda en el historial ni en la línea de comandos.
+app_db() {
+  local sub=${1:-} name=${2:-} opt=${3:-} url
+  [ "$sub" = import ] && [ -n "$name" ] || usage
+  valid_name "$name"
+  local f=$INFRA/apps/$name/app.yml
+  [ -f "$f" ] || no_app "$name"
+  [ -z "$opt" ] || [ "$opt" = --replace ] || die "$(L "Opción desconocida: $opt" "Unknown option: $opt")"
+  grep -qx 'db: true' "$f" || die "$(L "$name no tiene base de datos (db: true en su app.yml)" "$name has no database (db: true in its app.yml)")"
+  if [ -t 0 ]; then
+    L "La URL de la base de origen, la pública (postgresql://usuario:clave@host:puerto/base). No se muestra:" \
+      "The source database URL, the public one (postgresql://user:password@host:port/db). Not shown:"
+    echo
+    IFS= read -rs url < /dev/tty; echo
+  else
+    IFS= read -r url
+  fi
+  [[ $url =~ ^postgres(ql)?://[^[:space:]]+$ ]] || die "$(L "URL inválida: tiene que empezar con postgresql://" "Invalid URL: it must start with postgresql://")"
+  if [ "$opt" = --replace ]; then
+    confirm "$(L "Esto REEMPLAZA la base de $name con la de origen (antes guardo una copia en el servidor). ¿Seguir?" \
+                 "This REPLACES $name's database with the source one (a copy is saved on the server first). Continue?")" ANDAMIO_DB_REPLACE_OK
+  fi
+  step "$(L "Importando a la base de $name" "Importing into $name's database")"
+  printf '%s\n' "$url" | ssh "$SERVER" "$SERVER_PULL && /srv/andamio/infra/scripts/app-db.sh $name import $opt"
+}
+
+# andamio app migrate-baseline <nombre>: una base que ya tiene el esquema (importada, o creada con
+# "prisma db push") hace fallar "prisma migrate deploy" con P3005. Se marcan como aplicadas las
+# migraciones del repo (las de prisma/migrations, con su checksum como lo calcula Prisma) y desde
+# ahí cada deploy corre solo las nuevas.
+app_migrate_baseline() {
+  local name=${1:-}; [ -n "$name" ] || usage; valid_name "$name"
+  local f=$INFRA/apps/$name/app.yml
+  [ -f "$f" ] || no_app "$name"
+  grep -qx 'db: true' "$f" || die "$(L "$name no tiene base de datos" "$name has no database")"
+  local repo br wf tmp dirs lines n
+  read -r repo br wf <<< "$(app_ci "$f" "$name")"
+  tmp=$(mktemp -d)
+  git clone -q --depth 1 --branch "$br" "$(forge clone-url "$repo")" "$tmp/r" \
+    || { rm -rf "$tmp"; die "$(L "No pude clonar $repo ($br)" "Couldn't clone $repo ($br)")"; }
+  local appdir; appdir=$(awk '$1 == "dir:" {gsub(/"/, "", $2); print $2}' "$f")
+  dirs=$(find "$tmp/r/${appdir:-.}" -name node_modules -prune -o -type f -path '*/prisma/migrations/*/migration.sql' -printf '%h\n' \
+         | sed 's#/[^/]*$##' | sort -u)
+  if [ -z "$dirs" ]; then rm -rf "$tmp"; die "$(L "No encontré prisma/migrations en $repo ($br, ${appdir:-.})" "No prisma/migrations found in $repo ($br, ${appdir:-.})")"; fi
+  if [ "$(grep -c . <<< "$dirs")" -gt 1 ]; then
+    rm -rf "$tmp"; die "$(L "Hay varias carpetas de migraciones: $(sed "s#$tmp/r/##" <<< "$dirs" | tr '\n' ' ')" "There are several migrations folders: $(sed "s#$tmp/r/##" <<< "$dirs" | tr '\n' ' ')")"
+  fi
+  lines=$(for m in "$dirs"/*/migration.sql; do printf '%s %s\n' "$(basename "$(dirname "$m")")" "$(sha256sum "$m" | cut -d' ' -f1)"; done)
+  n=$(grep -c . <<< "$lines")
+  rm -rf "$tmp"
+  L "Migraciones en ${dirs#"$tmp"/r/} ($repo, $br):" "Migrations in ${dirs#"$tmp"/r/} ($repo, $br):"; echo
+  awk '{print "  " $1}' <<< "$lines"
+  L "Se marcan como YA aplicadas (no se corren). Hazlo solo si la base ya tiene todo lo que crean." \
+    "They're marked as ALREADY applied (not run). Do it only if the database already has everything they create."; echo
+  confirm "$(L "¿Marcar estas $n migraciones como aplicadas en la base de $name?" "Mark these $n migrations as applied in $name's database?")"
+  printf '%s\n' "$lines" | ssh "$SERVER" "$SERVER_PULL && /srv/andamio/infra/scripts/app-db.sh $name baseline"
 }
 
 app_rollback() {
@@ -1622,6 +1781,9 @@ case ${1:-} in
   restore) shift; app_restore "$@" ;;
   restart) shift; app_restart "$@" ;;
   deploy) shift; app_deploy "$@" ;;
+  build-log) shift; app_build_log "$@" ;;
+  db) shift; app_db "$@" ;;
+  migrate-baseline) shift; app_migrate_baseline "$@" ;;
   revert) shift; app_revert "$@" ;;
   sql) shift; [ -n "${1:-}" ] || usage; valid_name "$1"; exec "$INFRA/bin/andamio" _sql "$@" ;;
   destroy) shift; app_destroy "$@" ;;

@@ -147,6 +147,25 @@ explain() {  # explain <contenedor>
   fi
 }
 
+# Migraciones que fallan porque la base ya tiene tablas pero no el historial de la herramienta:
+# el caso típico de una base traída de otro lado (pg_restore, andamio app db import) o creada con
+# "prisma db push". No se arregla solo: hay que marcar como aplicadas las migraciones que ya
+# están en la base (baseline). Escribe líneas "💡", como explain().
+explain_migrate() {  # explain_migrate <log>
+  local log=$1
+  if grep -q 'P3005' "$log"; then
+    echo "💡 $(L "Prisma (P3005): la base ya tiene tablas pero no _prisma_migrations (¿se creó con db push o se importó?). Baseline, una vez: andamio app migrate-baseline $APP. Después, cada deploy corre solo las migraciones nuevas." \
+                "Prisma (P3005): the database already has tables but no _prisma_migrations (created with db push, or imported?). Baseline, once: andamio app migrate-baseline $APP. After that, each deploy runs only the new migrations.")"
+  elif grep -q 'P3009' "$log"; then
+    echo "💡 $(L "Prisma (P3009): una migración quedó a medias en un deploy anterior. Revisa la base y márcala con prisma migrate resolve --rolled-back <nombre> (o --applied si sí se aplicó)." \
+                "Prisma (P3009): a migration was left half-done by a previous deploy. Check the database and mark it with prisma migrate resolve --rolled-back <name> (or --applied if it did apply).")"
+  elif grep -qiE 'relation "[^"]+" already exists|table "?[a-z_]+"? already exists|Duplicate table' "$log"; then
+    echo "💡 $(L "La migración crea una tabla que ya existe: la base ya tenía el esquema (¿importada?) y la herramienta no lo sabe. Márcala como aplicada (Django: migrate --fake-initial; Alembic: alembic stamp head; Prisma: andamio app migrate-baseline $APP)." \
+                "The migration creates a table that already exists: the database already had the schema (imported?) and the tool doesn't know. Mark it as applied (Django: migrate --fake-initial; Alembic: alembic stamp head; Prisma: andamio app migrate-baseline $APP).")"
+  fi
+  return 0
+}
+
 # Deploys de apps distintas pueden llegar a la vez (cada app tiene su propia cola en el
 # CI): dos "git pull" simultáneos en el mismo repo fallan ("Cannot fast-forward to
 # multiple branches", 2026-10-08). El candado los hace de a uno; el resto del deploy
@@ -157,21 +176,31 @@ PREV=$(grep '^TAG=' .env | cut -d= -f2)
 echo "==> $APP: ${PREV:0:7} -> ${SHA:0:7} ($VERSION)"
 sed -i "s/^TAG=.*/TAG=$SHA/" .env
 
+# Construida en este servidor (build-app.sh): las imágenes ya están aquí y no en GHCR.
+if [ "${ANDAMIO_LOCAL_BUILD:-}" = 1 ]; then
+  for img in $(docker compose --profile migrate config --images); do
+    docker image inspect "$img" > /dev/null 2>&1 || fail "$(L "falta la imagen $img en el servidor" "image $img is missing on the server")"
+  done
 # Bajar TODAS las imágenes (también la de migraciones, que tiene perfil) antes de
 # tocar nada. GHCR a veces corta la conexión a mitad de una capa: hasta 3 intentos.
-for intento in 1 2 3; do
+else for intento in 1 2 3; do
   docker compose --profile migrate pull --quiet && break
   [ "$intento" = 3 ] && fail "no se pudieron bajar las imágenes de GHCR (red), 3 intentos"
   echo "⚠ La descarga falló (intento $intento/3); reintento en $((intento * 10)) s"
   sleep $((intento * 10))
-done
+done; fi
 
 # Carpetas persistentes (volumes: en app.yml): del usuario de la imagen nueva.
 "$INFRA/scripts/app-volumes.sh" "$APP" || fail "$(L "no pude preparar sus carpetas persistentes" "couldn't prepare its persistent folders")"
 
 if docker compose config --profiles | grep -qx migrate; then
   echo "==> Migraciones"
-  docker compose run --rm migrate || fail "las migraciones fallaron"
+  MIGLOG=$(mktemp)
+  if ! docker compose run --rm migrate 2>&1 | tee "$MIGLOG"; then
+    explain_migrate "$MIGLOG"; rm -f "$MIGLOG"
+    fail "las migraciones fallaron"
+  fi
+  rm -f "$MIGLOG"
 fi
 
 echo "==> Arrancando la versión nueva junto a la actual"
