@@ -175,6 +175,25 @@ def test_nothing_is_published_on_ipv6(andamio):
     assert "Traefik escucha por IPv6" in check
 
 
+def test_visitor_ip_survives_between_apps(andamio):
+    """Un front que llama a su back por la dirección pública: el back ve al visitante, y el límite de
+    peticiones es de cada uno. Solo se cree a los contenedores, nunca a lo que llega de Internet."""
+    import jinja2
+    import yaml
+    values = {"andamio_tls": "http", "andamio_domain": "ejemplo.com", "andamio_acme_email": "tu@ejemplo.com",
+              "andamio_vpn_prefix": "10.8.0", "andamio_server_ip": "192.0.2.1", "andamio_rate_average": 100,
+              "andamio_rate_burst": 300}
+    proxy = andamio.ROOT / "stacks" / "proxy"
+    static, dynamic = (yaml.safe_load(jinja2.Template((proxy / f).read_text()).render(values))
+                       for f in ("traefik.yml.j2", "middlewares.yml.j2"))
+    https = static["entryPoints"]["websecure"]["forwardedHeaders"]
+    assert https == {"trustedIPs": ["172.16.0.0/12"]}, "insecure: true creería a cualquiera"
+    assert "forwardedHeaders" not in static["entryPoints"]["web"]
+    limit = dynamic["http"]["middlewares"]["rate-limit"]["rateLimit"]
+    assert limit["sourceCriterion"] == {"requestHeaderName": "X-Real-Ip"}
+    assert "ipStrategy" not in dynamic["http"]["middlewares"]["vpn-only"]["ipAllowList"], "vpn-only mira la conexión"
+
+
 def test_security_check_accepts_what_you_declared(andamio):
     """Un puerto de andamio_open_ports o un contenedor de andamio_docker_socket no es una falla."""
     script = (andamio.ROOT / "scripts" / "security-check.sh").read_text()

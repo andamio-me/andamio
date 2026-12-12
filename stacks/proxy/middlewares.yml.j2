@@ -20,9 +20,14 @@ http:
           Server: ""                   # vacío = quitar la cabecera
           X-Powered-By: ""
 
-    # Por IP de origen (andamio_rate_*). Quien se pasa recibe 429 hasta que baja el ritmo.
+    # Por visitante (andamio_rate_*). Quien se pasa recibe 429 hasta que baja el ritmo. X-Real-Ip la
+    # pone Traefik (forwardedHeaders, en traefik.yml): la de la conexión o, si la petición viene de
+    # otra app del servidor, la del visitante que ella atiende. Por la IP de la conexión, todos los
+    # de un front que llama a su back compartirían un solo límite.
     rate-limit:
       rateLimit:
+        sourceCriterion:
+          requestHeaderName: X-Real-Ip
         average: {{ andamio_rate_average }}
         period: 1s
         burst: {{ andamio_rate_burst }}

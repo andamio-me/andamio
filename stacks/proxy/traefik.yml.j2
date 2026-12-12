@@ -23,6 +23,12 @@ entryPoints:
           scheme: https
   websecure:
     address: ":443"
+    # La IP del visitante cuando una app llama a otra por su dirección pública (el front que reenvía
+    # /api al back): esa petición sale del propio servidor, y sin esto el back vería a todos los
+    # visitantes con la misma IP. Solo se le cree a los contenedores: desde Internet, Traefik borra
+    # las X-Forwarded-* y X-Real-Ip que traiga la petición y pone la IP de la conexión.
+    forwardedHeaders:
+      trustedIPs: ["172.16.0.0/12"]
     http:
 {% if andamio_tls == 'cloudflare' %}
       # Por defecto, todo *.{{ andamio_domain }} usa un solo certificado comodín (DNS-01, ADR 0016):

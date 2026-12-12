@@ -56,3 +56,16 @@ del endurecimiento encontró huecos:
 - Un contenedor que de verdad necesite escalar privilegios tiene que pedirlo
   (`security_opt: [no-new-privileges:false]`); en el servidor principal ninguno lo necesitó.
 - fail2ban no se prueba desde tu PC (bloquearía tu IP): desde otra red, como Azure Cloud Shell.
+
+## La IP del visitante entre apps (2026-12-12)
+Un front que reenvía `/api` a su back por la dirección pública vuelve a entrar por Traefik desde el
+propio servidor (172.x). Traefik cambiaba la IP del visitante por esa: para el back, todos eran la
+misma persona, y compartían el límite de intentos de login y el `rate-limit`.
+
+`websecure` confía ahora en las `X-Forwarded-*` y `X-Real-Ip` que vienen de 172.16.0.0/12 (los
+contenedores) y `rate-limit` cuenta por `X-Real-Ip`. Desde Internet no se pueden falsificar: Traefik
+las borra y pone la IP de la conexión. `vpn-only` no cambia: mira la conexión, no las cabeceras.
+
+El back recibe `X-Forwarded-For: <visitante>, 172.x` y tiene que saltarse las IP privadas (Express:
+`app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal'])`); con `trust proxy` en `1` tomaría
+la del servidor. El costo: un contenedor comprometido puede inventar la IP de un visitante.
