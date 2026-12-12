@@ -56,3 +56,33 @@ En el modo HTTPS `http` (el por defecto), el nombre de cada app, también las pr
 aparece en los registros públicos de certificados. Si te importa, usa el modo `cloudflare`
 (un solo certificado comodín). Ver [Certificado propio](/es/docs/server/certificate/).
 :::
+
+## Dominios de tus clientes
+
+`domains` es para los dominios tuyos. Si tu app deja que **sus usuarios** conecten el suyo
+(`juanperez.com` muestra su perfil), esos aparecen solos, sin commits. En el `app.yml` de la app que
+los atiende:
+
+```yaml
+customer_domains:
+  from: mi-api                     # la app que sabe qué dominios hay (puede ser la misma)
+  path: /internal/custom-domains   # dónde los lista
+  token: CUSTOM_DOMAINS_TOKEN      # una variable de esa app; andamio la manda como Bearer
+```
+
+Tu app contesta en esa ruta, solo si el token coincide:
+
+```json
+{ "domains": [
+  { "host": "juanperez.com" },
+  { "host": "www.juanperez.com", "redirect": "juanperez.com" }
+] }
+```
+
+El servidor pregunta cada minuto. Un dominio nuevo entra cuando su DNS apunta a tu servidor (sin
+registros `AAAA` ni el proxy de Cloudflare), y Traefik le saca su certificado. Cuando deja de estar en
+la lista, sale. Si tu app no contesta o contesta algo raro, los que había siguen funcionando.
+
+Pide a tus usuarios un registro `A` a la IP del servidor para la raíz y un `CNAME` a un nombre tuyo
+(por ejemplo `dominios.tudominio.com`) para los subdominios. Para ver qué hace:
+`journalctl -u andamio-domains` en el servidor.

@@ -144,13 +144,14 @@ andamio_vpn_dns: ""
 andamio_vpn_prefix: "10.8.0"
 andamio_units: >-
   {{ ['andamio-container-health.service', 'andamio-container-health.timer',
-      'andamio-autobuild.service', 'andamio-autobuild.timer']
+      'andamio-autobuild.service', 'andamio-autobuild.timer',
+      'andamio-domains.service', 'andamio-domains.timer']
      + (['andamio-backup.service', 'andamio-backup.timer'] if andamio_backups | bool else [])
      + (['andamio-daily-summary.service', 'andamio-daily-summary.timer',
          'andamio-telegram-bot.service'] if andamio_telegram | bool else [])
      + andamio_extra_units }}
 andamio_enabled_units: >-
-  {{ ['andamio-container-health.timer', 'andamio-autobuild.timer']
+  {{ ['andamio-container-health.timer', 'andamio-autobuild.timer', 'andamio-domains.timer']
      + (['andamio-backup.timer'] if andamio_backups | bool else [])
      + (['andamio-daily-summary.timer', 'andamio-telegram-bot.service'] if andamio_telegram | bool else [])
      + andamio_extra_units }}

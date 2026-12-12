@@ -13,6 +13,8 @@ stacks/data/redis-acl/
 stacks/proxy/traefik.yml
 stacks/proxy/dynamic/middlewares.yml
 stacks/proxy/dynamic/tls.yml
+# Escrito en el servidor por scripts/customer-domains.py
+stacks/proxy/dynamic/customer-domains-*.yml
 
 # Python
 __pycache__/

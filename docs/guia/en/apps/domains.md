@@ -55,3 +55,33 @@ In the `http` HTTPS mode (the default), every app's name, private ones too, show
 public certificate logs. If that matters to you, use the `cloudflare` mode (a single
 wildcard certificate). See [HTTPS and certificates](/en/docs/server/certificate/).
 :::
+
+## Your customers' domains
+
+`domains` is for your own domains. If your app lets **its users** connect theirs (`janedoe.com`
+shows her profile), those come and go on their own, without commits. In the `app.yml` of the app that
+serves them:
+
+```yaml
+customer_domains:
+  from: my-api                     # the app that knows which domains exist (it can be the same one)
+  path: /internal/custom-domains   # where it lists them
+  token: CUSTOM_DOMAINS_TOKEN      # a variable of that app; andamio sends it as a Bearer token
+```
+
+Your app answers at that path, only if the token matches:
+
+```json
+{ "domains": [
+  { "host": "janedoe.com" },
+  { "host": "www.janedoe.com", "redirect": "janedoe.com" }
+] }
+```
+
+The server asks every minute. A new domain gets in once its DNS points to your server (no `AAAA`
+records, no Cloudflare proxy), and Traefik gets its certificate. When it leaves the list, it goes away.
+If your app doesn't answer, or answers something odd, the existing ones keep working.
+
+Ask your users for an `A` record to the server's IP for a root domain, and a `CNAME` to a name of yours
+(for example `domains.yourdomain.com`) for subdomains. To see what it's doing:
+`journalctl -u andamio-domains` on the server.

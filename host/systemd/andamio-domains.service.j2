@@ -1,0 +1,13 @@
+[Unit]
+Description=Dominios de clientes: los que conectan los usuarios de una app (customer_domains)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={{ andamio_user }}
+ExecStart=/srv/andamio/infra/scripts/customer-domains.py
+TimeoutStartSec=5min
+Nice=10
+PrivateTmp=yes
+NoNewPrivileges=yes
