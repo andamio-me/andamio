@@ -193,7 +193,12 @@ done; fi
 # Carpetas persistentes (volumes: en app.yml): del usuario de la imagen nueva.
 "$INFRA/scripts/app-volumes.sh" "$APP" || fail "$(L "no pude preparar sus carpetas persistentes" "couldn't prepare its persistent folders")"
 
-if docker compose config --profiles | grep -qx migrate; then
+# Qué tiene la app (migraciones, worker), a variables: "docker ... | grep -q" con pipefail puede dar
+# "no" aunque esté (grep termina antes y docker muere por SIGPIPE), y se saltaría las migraciones.
+PROFILES=$(docker compose config --profiles) && SERVICES=$(docker compose config --services) \
+  || fail "$(L "no pude leer su compose" "couldn't read its compose")"
+
+if grep -qx migrate <<< "$PROFILES"; then
   echo "==> Migraciones"
   MIGLOG=$(mktemp)
   if ! docker compose run --rm migrate 2>&1 | tee "$MIGLOG"; then
@@ -221,7 +226,7 @@ fi
 
 # Worker (si la app tiene uno): se reemplaza cuando la web nueva ya está sana y
 # antes de apagar la vieja. Si el worker nuevo no queda sano, todo vuelve atrás.
-if docker compose config --services | grep -qx worker; then
+if grep -qx worker <<< "$SERVICES"; then
   echo "==> Reemplazando el worker"
   docker compose up -d --no-deps worker
   WORKER=$(docker compose ps -q worker)

@@ -71,8 +71,13 @@ PY
   # Qué cambió desde lo último visto. Si eso ya no está en la rama (force push) o no se sabe, se
   # construye: mejor un build de más que un deploy de menos.
   if [[ $seen =~ ^[0-9a-f]{40}$ ]] && git -C "$mirror" merge-base --is-ancestor "$seen" "$head" 2> /dev/null; then
+    # La lista completa primero, y no "git diff | touches": touches contesta sin leerla toda, git
+    # muere por SIGPIPE y con pipefail el "sí" se lee como "no" (2026-12-12: un push sin desplegar).
+    local changed
+    changed=$(git -C "$mirror" diff --name-only "$seen" "$head") \
+      || { echo "! $app: no pude comparar ${seen:0:7} con ${head:0:7}"; return 1; }
     # shellcheck disable=SC2086   # watch: varias rutas a propósito
-    if ! git -C "$mirror" diff --name-only "$seen" "$head" | touches "$dir" "$context" $watch; then
+    if ! touches "$dir" "$context" $watch <<< "$changed"; then
       echo "$app: ${head:0:7} no toca la app (${dir}): no despliego"
       echo "$head" > "$work/seen"
       return 0

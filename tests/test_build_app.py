@@ -64,6 +64,26 @@ def test_autobuild_deploys_only_what_touches_the_app():
     assert not touches(["pnpm-lock.yaml"], "apps/api", "apps/api")
 
 
+def test_autobuild_never_pipes_git_into_touches():
+    """touches() contesta sin leer toda la lista. Con un pipe, git moría por SIGPIPE y, con pipefail,
+    la respuesta "sí" se leía como "no": un push sin desplegar y sin aviso (2026-12-12)."""
+    import subprocess
+    text = AUTOBUILD.read_text()
+    fn = re.search(r"(?ms)^ROOT_FILES=.*?\n.*?^touches\(\) \{.*?^\}\n", text).group(0)
+    cond = re.search(r"(?m)^ *if (.*touches .*); then$", text).group(1)
+    # Un git de mentira que escribe después de que touches ya contestó: el peor caso, siempre.
+    script = ("set -euo pipefail\n" + fn + "git() { sleep 0.3; seq 200000; }\n"
+              "changed=$(git); mirror=m seen=a head=b dir=. context=. watch=\n"
+              f"if {cond}; then echo no; else echo si; fi\n")
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert r.stdout.strip() == "si", r.stderr
+
+
+def test_deploy_never_skips_migrations_by_a_broken_pipe():
+    # Lo mismo en deploy-app.sh: "docker ... | grep -q" con pipefail podía saltarse las migraciones.
+    assert not re.search(r"docker compose config --(profiles|services) *\| *grep", DEPLOY)
+
+
 def test_autobuild_root_files_are_the_workflows():
     # Los mismos manifiestos de la raíz que dispara el workflow de Actions (forge ci-snippet).
     forge = (ROOT / "bin" / "forge").read_text()
