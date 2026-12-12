@@ -36,6 +36,9 @@ andamio app stop|start <nombre>  # apagarla sin borrar nada / volver
 ~~~bash
 andamio app deploy <nombre> --build    # construye en el servidor lo último de su rama y despliega
 andamio app build-log <nombre>         # el log del último build (si cerraste la terminal)
+andamio app autobuild on <nombre>      # desde ahora, cada push se construye y despliega en el servidor
+andamio app autobuild status <nombre>  # cómo despliega, último commit visto y último build
+andamio app autobuild off <nombre>     # volver a GitHub Actions
 ~~~
 Los mismos controles que el pipeline (gitleaks, etapa `test`, Trivy). Tu máquina solo sube el
 código; el build sigue aunque la apagues. Ver [0039](../decisions/0039-build-en-el-servidor.md).

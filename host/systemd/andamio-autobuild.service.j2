@@ -1,0 +1,15 @@
+[Unit]
+Description=Deploy al hacer push, sin GitHub Actions (apps con build: server)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# El usuario de andamio: el mismo que despliega (grupo docker), con sus llaves de solo lectura.
+User={{ andamio_user }}
+ExecStart=/srv/andamio/infra/scripts/autobuild.sh
+# Un build de una app grande puede tardar; el timer no lanza otro mientras este siga.
+TimeoutStartSec=2h
+Nice=10
+PrivateTmp=yes
+NoNewPrivileges=yes

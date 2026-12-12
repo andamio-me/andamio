@@ -42,6 +42,8 @@ andamio_telegram: false
 | `andamio_rate_average`, `andamio_rate_burst` | Límite de peticiones por IP en las apps públicas: por segundo sostenido (100) y de golpe (300) |
 | `andamio_pipeline` | El repo del pipeline de tus apps (`andamio-me/andamio`, lo deja `setup`). Sin él, el de tu copia |
 | `andamio_vpn_dns` | El DNS que reciben los clientes nuevos de la VPN (p. ej. `10.8.0.1`, un DNS propio en la VPN). Vacío: el de su red |
+| `andamio_vpn_prefix` | Los tres primeros números de la red de la VPN (`10.8.0` → `10.8.0.0/24`). Con varios servidores, `andamio init` elige una distinta en cada uno. No la cambies en un servidor ya montado: sus clientes usan la anterior |
+| `wireguard_first_client` | El nombre del primer cliente de la VPN y de su archivo en `~/andamio-vpn/` (`mi-pc`) |
 | `andamio_open_ports` | Puertos abiertos a Internet a propósito, cada uno con su motivo: `andamio estado` los da por buenos (también si un contenedor los publica fuera de Traefik) |
 | `andamio_docker_socket` | Contenedores que montan el socket de Docker a propósito, cada uno con su motivo: `{ container: mi-aduana, motivo: "…" }`. El socket equivale a root: decláralo solo si lo filtra |
 | `andamio_scrape_targets` | Métricas de apps **fuera** de este servidor (Railway, otro VPS) que Prometheus lee por Internet: `{ name: mi-api, url: https://api.ejemplo.com/metrics, token: MI_API_METRICS_TOKEN, interval: 60s }`. `token` es el nombre de su variable en `stacks/monitoring/secrets.sops.env` (Bearer); se guarda con `sops set stacks/monitoring/secrets.sops.env '["MI_API_METRICS_TOKEN"]' '"…"'` |

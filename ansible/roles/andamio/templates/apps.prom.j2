@@ -6,6 +6,11 @@
 {% set a = lookup('ansible.builtin.file', playbook_dir ~ '/../apps/' ~ name ~ '/app.yml') | from_yaml %}
 andamio_app_info{name="{{ name }}",host="{{ a.host }}",access="{{ a.access | default('vpn') }}",worker="{{ (a.worker is defined) | lower }}",stopped="{{ (a.stopped | default(false)) | lower }}"} 1
 {% endfor %}
+# HELP andamio_stack_info Stack configurado en este servidor (andamio_stacks y andamio_db_stacks).
+# TYPE andamio_stack_info gauge
+{% for s in (andamio_stacks + (andamio_db_stacks | default([]) | map(attribute='stack') | list)) | unique %}
+andamio_stack_info{name="{{ s | basename }}"} 1
+{% endfor %}
 # HELP andamio_monitoring_info Nivel de monitoreo (andamio_monitoring): minimo o completo.
 # TYPE andamio_monitoring_info gauge
 andamio_monitoring_info{level="{{ andamio_monitoring_level }}"} 1

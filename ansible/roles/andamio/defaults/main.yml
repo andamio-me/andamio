@@ -140,14 +140,17 @@ andamio_rate_burst: 300     # de golpe
 # DNS que wg-add-client pone a los clientes nuevos de la VPN (p. ej. 10.8.0.1, un DNS propio
 # en la VPN). Vacío: el de la red del cliente.
 andamio_vpn_dns: ""
+# La red de la VPN (ver el rol wireguard): la única que pasa el middleware vpn-only de Traefik.
+andamio_vpn_prefix: "10.8.0"
 andamio_units: >-
-  {{ ['andamio-container-health.service', 'andamio-container-health.timer']
+  {{ ['andamio-container-health.service', 'andamio-container-health.timer',
+      'andamio-autobuild.service', 'andamio-autobuild.timer']
      + (['andamio-backup.service', 'andamio-backup.timer'] if andamio_backups | bool else [])
      + (['andamio-daily-summary.service', 'andamio-daily-summary.timer',
          'andamio-telegram-bot.service'] if andamio_telegram | bool else [])
      + andamio_extra_units }}
 andamio_enabled_units: >-
-  {{ ['andamio-container-health.timer']
+  {{ ['andamio-container-health.timer', 'andamio-autobuild.timer']
      + (['andamio-backup.timer'] if andamio_backups | bool else [])
      + (['andamio-daily-summary.timer', 'andamio-telegram-bot.service'] if andamio_telegram | bool else [])
      + andamio_extra_units }}

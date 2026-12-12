@@ -86,6 +86,8 @@ def app(copy, env, *args: str) -> subprocess.CompletedProcess:
     (["db", "import", "web", "--borrar"], "Opción desconocida"),
     (["db", "import", "web"], "no tiene base"),
     (["migrate-baseline", "web"], "no tiene base"),
+    (["autobuild", "on", "noexiste"], "No existe la app noexiste"),
+    (["autobuild", "off", "web"], "no se construye en el servidor"),
 ])
 def test_rejected_before_touching_anything(fake_copy, env, args, error):
     r = app(fake_copy, env, *args)

@@ -18,6 +18,8 @@ con los mismos métodos y su pipeline de CI; nada más de andamio cambia.
   forge known-hosts                        sus llaves de host SSH (para known_hosts)
   forge deploy-key-has DUEÑO/REPO TÍTULO [ARCHIVO.pub]   0 si ya la tiene (título o llave)
   forge deploy-key-add DUEÑO/REPO TÍTULO ARCHIVO.pub   deploy key de SOLO LECTURA
+  forge deploy-key-rm DUEÑO/REPO TÍTULO    quita la deploy key con ese título (si no está, nada)
+  forge ci-workflow-off|on DUEÑO/REPO ARCHIVO   apaga o prende un workflow (sin borrarlo)
   forge secret-set DUEÑO/REPO NOMBRE       secreto de CI; el valor llega por stdin
   forge vars-get DUEÑO/REPO                variables de CI como JSON {nombre: valor}
   forge var-set DUEÑO/REPO NOMBRE VALOR    variable de CI (no secreta)
@@ -161,6 +163,25 @@ class GitHub:
         # Sin --allow-write: la llave solo puede leer.
         r = self.gh("repo", "deploy-key", "add", pubfile, "--repo", repo, "--title", title)
         if r.returncode != 0:
+            fail(r.stderr.strip())
+
+    def deploy_key_rm(self, repo: str, title: str) -> None:
+        r = self.gh("repo", "deploy-key", "list", "--repo", repo, "--json", "id,title")
+        if r.returncode != 0:
+            fail(r.stderr.strip())
+        for k in json.loads(r.stdout or "[]"):
+            if k["title"] == title:
+                d = self.gh("repo", "deploy-key", "delete", str(k["id"]), "--repo", repo)
+                if d.returncode != 0:
+                    fail(d.stderr.strip())
+
+    def ci_workflow(self, repo: str, workflow: str, on: bool) -> None:
+        """Apaga o prende un workflow: sigue en el repo, pero un push no lo corre."""
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.ya?ml", workflow):
+            fail(L(f"Workflow inválido: {workflow}", f"Invalid workflow: {workflow}"), 2)
+        r = self.gh("workflow", "enable" if on else "disable", workflow, "--repo", repo)
+        # Ya estaba así: no es un error.
+        if r.returncode != 0 and not re.search(r"already (enabled|disabled)", r.stderr, re.I):
             fail(r.stderr.strip())
 
     def secret_set(self, repo: str, name: str, value: str) -> None:
@@ -531,6 +552,10 @@ def main() -> None:
         f.repo_create_empty(*need(1))
     elif cmd == "deploy-key-add":
         f.deploy_key_add(*need(3))
+    elif cmd == "deploy-key-rm":
+        f.deploy_key_rm(*need(2))
+    elif cmd in ("ci-workflow-off", "ci-workflow-on"):
+        f.ci_workflow(*need(2), on=cmd == "ci-workflow-on")
     elif cmd == "secret-set":
         f.secret_set(*need(2), sys.stdin.read())
     elif cmd == "var-set":

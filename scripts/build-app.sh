@@ -3,7 +3,10 @@
 #
 #   build-app.sh <app> <sha> < repo.bundle   recibe el código (git bundle) y arranca el build
 #                                            en segundo plano; vuelve enseguida
-#   build-app.sh --follow <app>              muestra el log del último build y lo sigue si corre
+#   build-app.sh --follow <app> [--full]     muestra el resumen del último build (con --full, el
+#                                            log completo) y lo sigue si corre
+#   build-app.sh --foreground <app> <sha> < repo.bundle   igual, pero espera a que termine
+#                                            (lo usa autobuild.sh, el deploy al hacer push)
 #
 # Lo llama `andamio app deploy <app> --build` desde tu máquina, que solo manda el código: el build
 # no necesita minutos de Actions ni tu PC prendida (si se corta la conexión, sigue).
@@ -14,6 +17,9 @@
 # Lo que no corre aquí: lint/typecheck/test de pnpm fuera de Docker (necesitan Node en el
 # servidor); los tests que deban frenar un deploy van en la etapa "test" del Dockerfile.
 #
+# Dos logs: build.log es el resumen (una línea por paso; si uno falla, lo que explica el fallo)
+# y build-full.log tiene todo lo que escriben las herramientas (BuildKit, jest, Trivy, ...).
+#
 # Construye con un builder propio ("andamio", BuildKit en contenedor) con memoria y CPU
 # limitadas, para que un build no le quite el servidor a las apps que ya corren. Su caché queda
 # entre builds (el segundo build es de segundos si cambió poco). Límites en /etc/andamio/andamio.env:
@@ -21,6 +27,10 @@
 # Las imágenes quedan solo en el servidor (no en GHCR): deploy-app.sh no las baja, y rollback
 # vuelve a la anterior mientras siga en el disco (deploy-app.sh guarda la actual y la anterior).
 set -euo pipefail
+# Siempre la misma umask: los permisos de los archivos del clon entran en la clave de caché de
+# cada COPY. Por ssh es 002 (664) y en el servicio de autobuild 022 (644): el primer build por
+# push no reusó ni el pnpm install del build a mano (2026-11-27).
+umask 022
 
 INFRA=/srv/andamio/infra
 LNG=$(sed -n 's/^ANDAMIO_LANG=//p' /etc/andamio/andamio.env 2> /dev/null || true)
@@ -35,28 +45,59 @@ GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 BUILDKIT_IMAGE=moby/buildkit:v0.26.2
 BUILDER=andamio
 
-MODE=start
+MODE=start FOREGROUND=0
 case ${1:-} in
   --follow) MODE=follow; shift ;;
   --run) MODE=run; shift ;;
+  --foreground) FOREGROUND=1; shift ;;
 esac
-APP=${1:?uso: build-app.sh <app> <sha> < repo.bundle | build-app.sh --follow <app>}
+APP=${1:?uso: build-app.sh <app> <sha> < repo.bundle | build-app.sh --follow <app> [--full]}
 [[ $APP =~ ^[a-z0-9-]+$ ]] || die "$(L "App inválida" "Invalid app")"
 DIR=$INFRA/apps/$APP
 [ -f "$DIR/compose.yaml" ] || die "$(L "App desconocida: $APP" "Unknown app: $APP")"
 WORK=${XDG_CACHE_HOME:-$HOME/.cache}/andamio-build/$APP
 LOG=$WORK/build.log
+FULL=$WORK/build-full.log
 install -m 700 -d "$WORK"
 
-# --follow: el log del último build; si sigue corriendo, hasta que termine. Sale con 0 solo si
-# terminó bien (así `andamio app deploy --build` sabe cómo acabó).
+# --follow: el resumen del último build (--full: el log completo); si sigue corriendo, hasta que
+# termine. Sale con 0 solo si terminó bien (así `andamio app deploy --build` sabe cómo acabó).
+#
+# En una terminal, el paso en curso (la línea del resumen que aún no termina) lleva una animación
+# y lo que lleva corriendo. No va en el archivo: el log, el journal y Telegram quedan limpios.
+follow_live() {  # follow_live <archivo> <pid>
+  local f=$1 pid=$2 shown=0 size spin=0 i=0 s frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+  while :; do
+    size=$(stat -c %s "$f" 2> /dev/null || echo 0)
+    if [ "$size" -gt "$shown" ]; then
+      [ "$spin" = 0 ] || printf '\e[K'   # borra la animación antes de lo nuevo
+      tail -c +$(( shown + 1 )) "$f" | head -c $(( size - shown ))
+      shown=$size spin=0
+    fi
+    kill -0 "$pid" 2> /dev/null || break
+    if [ "$shown" -gt 0 ] && [ -n "$(tail -c 1 "$f")" ]; then
+      s=$(( $(date +%s) - $(stat -c %Y "$f") ))   # el archivo cambió por última vez al empezar el paso
+      if [ "$s" -ge 60 ]; then s="$(( s / 60 ))m $(printf '%02d' $(( s % 60 )))s"; else s="${s}s"; fi
+      # \e7/\e8: guarda y vuelve a la posición del cursor, así la animación no queda en la línea.
+      printf '\e7\e[2m%s %s\e[0m\e8' "${frames[i % 10]}" "$s"
+      spin=1 i=$(( i + 1 ))
+    fi
+    sleep 0.2
+  done
+  [ "$spin" = 0 ] || printf '\e[K'
+  size=$(stat -c %s "$f" 2> /dev/null || echo 0)
+  [ "$size" -le "$shown" ] || tail -c +$(( shown + 1 )) "$f"
+}
 if [ "$MODE" = follow ]; then
-  [ -f "$LOG" ] || die "$(L "$APP no tiene builds en el servidor" "$APP has no builds on the server")"
+  f=$LOG; [ "${2:-}" = --full ] && f=$FULL
+  [ -f "$f" ] || die "$(L "$APP no tiene builds en el servidor" "$APP has no builds on the server")"
   pid=$(cat "$WORK/pid" 2> /dev/null || true)
-  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
-    tail -n +1 -f --pid="$pid" "$LOG"
+  if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null && [ -t 1 ] && [ "$f" = "$LOG" ]; then
+    follow_live "$f" "$pid"
+  elif [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then
+    tail -n +1 -f --pid="$pid" "$f"
   else
-    cat "$LOG"
+    cat "$f"
   fi
   [ "$(cat "$WORK/status" 2> /dev/null)" = ok ]
   exit
@@ -79,17 +120,70 @@ if [ "$MODE" = start ]; then
   git bundle list-heads "$WORK/src.bundle" 2> /dev/null | grep -q . \
     || die "$(L "El código no llegó completo (bundle inválido): vuelve a intentarlo" "The code didn't arrive complete (invalid bundle): try again")"
   echo running > "$WORK/status"
+  # --foreground (el timer de autobuild.sh): el build corre aquí mismo y el log sale también por
+  # stdout (al journal). En segundo plano, systemd lo mataría al terminar el servicio.
+  if [ "$FOREGROUND" = 1 ]; then
+    echo $$ > "$WORK/pid"
+    "$0" --run "$APP" "$SHA" < /dev/null 2>&1 | tee "$LOG"
+    exit "${PIPESTATUS[0]}"
+  fi
   setsid "$0" --run "$APP" "$SHA" > "$LOG" 2>&1 < /dev/null &
   echo $! > "$WORK/pid"
   echo "✓ $(L "Build de $APP (${SHA:0:7}) en curso en el servidor" "Build of $APP (${SHA:0:7}) running on the server")"
   exit 0
 fi
 
-# --- De aquí en adelante corre en segundo plano (--run), con el log en $LOG. ---
+# --- De aquí en adelante corre en segundo plano (--run): stdout es el resumen ($LOG). ---
 SRC=$WORK/src
 SECRETS=$WORK/secrets
 STARTED=$SECONDS
-step() { printf '\n==> [%ss] %s\n' "$(( SECONDS - STARTED ))" "$*"; }
+LC_CTYPE=C.UTF-8   # ${#nombre} cuenta letras y no bytes: "Código" se alinea con "Tests"
+: > "$FULL"; chmod 600 "$FULL"
+
+dur() { if [ "$1" -ge 60 ]; then printf '%dm %02ds' $(( $1 / 60 )) $(( $1 % 60 )); else printf '%ss' "$1"; fi; }
+# Un paso: su nombre sin salto de línea (quien sigue el log ve en qué va) y, al terminar, ✓ o ✗
+# con lo que tardó. Lo que escriben las herramientas va a $FULL con q.
+STEP='' STEP_T0=$SECONDS STEP_FROM=1
+step() {
+  STEP=$1 STEP_T0=$SECONDS STEP_FROM=$(( $(wc -l < "$FULL") + 1 ))
+  printf '\n==> %s\n' "$1" >> "$FULL"
+  local pad=$(( 26 - ${#1} )); [ "$pad" -ge 1 ] || pad=1
+  printf '  %s%*s' "$1" "$pad" ''
+}
+ok() { printf '✓ %s\n' "${1:+$1 · }$(dur $(( SECONDS - STEP_T0 )))"; STEP=; }
+q() { "$@" >> "$FULL" 2>&1; }
+# La salida del paso en curso, sin colores ni el prefijo de BuildKit ("#23 151.9 ").
+step_out() { tail -n +"$STEP_FROM" "$FULL" | sed -E 's/\x1b\[[0-9;]*m//g; s/^#[0-9]+ [0-9.]+ //'; }
+
+# Lo que explica un fallo, según el paso (lo usa fail).
+detail_tail() { step_out | grep -vE '^==> |^[[:space:]]*$' | tail -n 25; }
+detail_build() {  # el extracto de BuildKit: el paso del Dockerfile que falló y sus últimas líneas
+  local out n; out=$(step_out)
+  n=$(grep -n '^ > \[' <<< "$out" | tail -n 1 | cut -d: -f1)
+  if [ -n "$n" ]; then
+    tail -n +"$n" <<< "$out" | sed -E 's/^[0-9]+\.[0-9]+ //' | grep -vE '^[[:space:]]*$|^-+$' | head -n 40
+  else
+    detail_tail
+  fi
+}
+detail_tests() {  # errores de tipos, o el resumen de jest de los tests que fallaron
+  local out; out=$(step_out | grep -v '\[Nest\]')
+  if grep -qE 'error TS[0-9]+' <<< "$out"; then
+    grep -E 'error TS[0-9]+' <<< "$out" | sort -u | head -n 30
+  elif grep -q 'Summary of all failing tests' <<< "$out"; then
+    sed -n '/Summary of all failing tests/,/^Tests: /p' <<< "$out" | sed 1d \
+      | grep -vE '^[[:space:]]*$|^[[:space:]]*at .*(node_modules|node:internal)' | head -n 80
+  else
+    detail_build
+  fi
+}
+detail_trivy() {  # la tabla, sin los mensajes INFO/WARN
+  step_out | grep -vE '^==> |^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+[[:space:]]+(INFO|WARN)|^[[:space:]]*$'
+  echo "💡 $(L "Si vienen del gestor de paquetes de la imagen base (npm, pip, ...), quítalo de la etapa final del Dockerfile. Si vienen de tus dependencias, actualízalas." \
+              "If they come from the base image's package manager (npm, pip, ...), remove it from the Dockerfile's final stage. If they come from your dependencies, update them.")"
+}
+ran_out_of_memory() { step_out | grep -qiE 'exit code: 137|signal: killed|^Killed$|heap out of memory|cannot allocate memory'; }
+
 # El builder se apaga al terminar: prendido ocupa ~400 MB de RAM sin hacer nada. Su caché vive
 # en un volumen y queda para el próximo build, que lo vuelve a prender solo.
 cleanup() { rm -rf "$SRC" "$SECRETS" "$WORK/src.bundle"; docker buildx stop "$BUILDER" > /dev/null 2>&1 || true; }
@@ -97,28 +191,42 @@ notify() {
   [ -r /etc/andamio/telegram.env ] || return 0
   ( set -a; . /etc/andamio/telegram.env; set +a; echo "$1" | "$INFRA/scripts/telegram-send.sh" ) > /dev/null 2>&1 || true
 }
-fail() {
-  echo "❌ $1"
+fail() {  # fail <motivo> [función que explica el fallo, detail_tail si no se da]
+  trap - ERR
+  local why=$1 detail=${2:-detail_tail} d
+  [ -z "$STEP" ] || printf '✗ %s\n' "$(dur $(( SECONDS - STEP_T0 )))"
+  d=$("$detail" 2> /dev/null || true)
+  if ran_out_of_memory; then
+    d+=$'\n'"💡 $(L "Al build le faltó memoria: súbela con ANDAMIO_BUILD_MEMORY en /etc/andamio/andamio.env (hoy ${MEM:-2560m})." \
+                    "The build ran out of memory: raise ANDAMIO_BUILD_MEMORY in /etc/andamio/andamio.env (now ${MEM:-2560m}).")"
+  fi
+  if [ -n "$d" ]; then echo; sed 's/^/    /' <<< "$d"; fi
+  echo
+  echo "❌ $why. $(L "Sigue corriendo la versión anterior." "The previous version keeps running.")"
+  echo "   $(L "Log completo" "Full log"): andamio app build-log $APP --full"
   echo failed > "$WORK/status"
-  notify "❌ Build de $APP (${SHA:0:7}) en el servidor falló: $1. Sigue corriendo la versión anterior."
+  local msg; msg="❌ $(L "Build de $APP (${SHA:0:7}) falló" "Build of $APP (${SHA:0:7}) failed")${STEP:+ (${STEP})}: $why. $(L "Sigue corriendo la versión anterior." "The previous version keeps running.")"
+  [ -z "$d" ] || msg+=$'\n\n'$(head -n 25 <<< "$d")
+  notify "$msg"
   cleanup; exit 1
 }
 trap 'fail "$(L "error inesperado en la línea $LINENO" "unexpected error at line $LINENO")"' ERR
 
-echo "==> $APP @ ${SHA:0:7} $(L "en el servidor" "on the server") ($(date -u '+%F %T') UTC)"
+echo "$APP @ ${SHA:0:7} · $(date -u '+%F %H:%M') UTC" | tee -a "$FULL"
+echo
 # El servidor tiene la configuración al día (app.yml, compose) antes de leerla.
-flock "$INFRA/.git/andamio-pull.lock" git -C "$INFRA" pull --ff-only --quiet origin main \
+q flock "$INFRA/.git/andamio-pull.lock" git -C "$INFRA" pull --ff-only --quiet origin main \
   || fail "$(L "no pude poner al día $INFRA" "couldn't update $INFRA")"
 
 step "$(L "Código" "Code")"
 rm -rf "$SRC"
-git clone -q "$WORK/src.bundle" "$SRC" 2> /dev/null || fail "$(L "no pude abrir el código recibido" "couldn't open the received code")"
-git -C "$SRC" -c advice.detachedHead=false checkout -q "$SHA" 2> /dev/null \
+q git clone -q "$WORK/src.bundle" "$SRC" || fail "$(L "no pude abrir el código recibido" "couldn't open the received code")"
+q git -C "$SRC" -c advice.detachedHead=false checkout -q "$SHA" \
   || fail "$(L "el commit ${SHA:0:7} no está en lo que llegó" "commit ${SHA:0:7} isn't in what arrived")"
 
 # Qué construir: dir/context/migrate de app.yml (como en el workflow de la app) y, del workflow
 # del repo, target y build_secrets (lo que app-build.yml recibe en with:).
-read -r APPDIR CONTEXT MIGRATE TARGET BUILD_SECRETS < <(python3 - "$DIR/app.yml" "$SRC" "$APP" <<'PY'
+read -r APPDIR CONTEXT MIGRATE TARGET BUILD_SECRETS < <(python3 - "$DIR/app.yml" "$SRC" "$APP" 2>> "$FULL" <<'PY'
 import glob, sys, yaml
 app_yml, src, name = sys.argv[1:]
 a = yaml.safe_load(open(app_yml)) or {}
@@ -153,20 +261,23 @@ IMAGES=$(cd "$DIR" && TAG=$SHA docker compose --profile migrate config --images 
 IMAGE=$(grep -v -- '-migrate:' <<< "$IMAGES" | grep -m1 ":$SHA$" || true)
 MIGRATE_IMAGE=$(grep -m1 -- "-migrate:$SHA$" <<< "$IMAGES" || true)
 [ -n "$IMAGE" ] || fail "$(L "el compose de $APP no usa una imagen con TAG" "$APP's compose doesn't use an image with TAG")"
+ok
 
-step "$(L "Secretos en el código (gitleaks, todo el historial)" "Secrets in the code (gitleaks, the whole history)")"
+step "$(L "Secretos (gitleaks)" "Secrets (gitleaks)")"
 GL=${XDG_CACHE_HOME:-$HOME/.cache}/andamio-build/bin/gitleaks-$GITLEAKS_VERSION
 if [ ! -x "$GL" ]; then
   install -d "$(dirname "$GL")"
   tmp=$(mktemp -d)
   f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-  curl -fsSL -o "$tmp/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f" \
+  q curl -fsSL -o "$tmp/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f" \
     || fail "$(L "no pude bajar gitleaks" "couldn't download gitleaks")"
-  (cd "$tmp" && echo "$GITLEAKS_SHA256  $f" | sha256sum -c --quiet -) || fail "$(L "gitleaks no coincide con su hash" "gitleaks doesn't match its hash")"
+  (cd "$tmp" && echo "$GITLEAKS_SHA256  $f" | sha256sum -c --quiet -) >> "$FULL" 2>&1 || fail "$(L "gitleaks no coincide con su hash" "gitleaks doesn't match its hash")"
   tar xzf "$tmp/$f" -C "$tmp" gitleaks && install -m 755 "$tmp/gitleaks" "$GL"
   rm -rf "$tmp"
 fi
-(cd "$SRC" && "$GL" git --no-banner --redact .) || fail "$(L "gitleaks encontró secretos en el código (arriba)" "gitleaks found secrets in the code (above)")"
+# Todo el historial (git, no solo los archivos), con los valores tapados (--redact).
+(cd "$SRC" && q "$GL" git --no-banner --redact .) || fail "$(L "gitleaks encontró secretos en el código" "gitleaks found secrets in the code")"
+ok
 
 # Secretos de build: de los secretos de la app en el servidor (andamio app secret set), a
 # archivos privados que BuildKit monta solo en el RUN que los pide.
@@ -190,43 +301,52 @@ CPUS=$(conf ANDAMIO_BUILD_CPUS); CPUS=${CPUS:-2}
 [[ $CPUS =~ ^[1-9][0-9]*$ ]] || fail "ANDAMIO_BUILD_CPUS $(L "inválido" "invalid"): $CPUS"
 want="$BUILDKIT_IMAGE $MEM $CPUS"
 if [ "$(cat "${WORK%/*}/builder" 2> /dev/null)" != "$want" ] || ! docker buildx inspect "$BUILDER" > /dev/null 2>&1; then
-  step "$(L "Builder (BuildKit, $MEM de memoria, $CPUS CPU)" "Builder (BuildKit, $MEM memory, $CPUS CPU)")"
+  step "Builder ($MEM, $CPUS CPU)"
   docker buildx rm "$BUILDER" > /dev/null 2>&1 || true
-  docker buildx create --name "$BUILDER" --driver docker-container \
+  q docker buildx create --name "$BUILDER" --driver docker-container \
     --driver-opt "image=$BUILDKIT_IMAGE" --driver-opt "memory=$MEM" --driver-opt "memory-swap=$MEM" \
-    --driver-opt "cpu-period=100000" --driver-opt "cpu-quota=$(( CPUS * 100000 ))" > /dev/null \
+    --driver-opt "cpu-period=100000" --driver-opt "cpu-quota=$(( CPUS * 100000 ))" \
     || fail "$(L "no pude crear el builder" "couldn't create the builder")"
   echo "$want" > "${WORK%/*}/builder"
+  ok
 fi
+# BUILD_DAY cambia una vez al día: un Dockerfile que lo declara (ARG BUILD_DAY) antes de su
+# "apt-get upgrade" rehace esa capa cada día. Sin eso, la caché guarda el upgrade del primer
+# build para siempre y Trivy frena por un parche que Debian ya publicó (2026-11-28: libzstd1).
 build() { docker buildx build --builder "$BUILDER" --progress plain --build-arg "GIT_SHA=$SHA" \
+            --build-arg "BUILD_DAY=$(date -u +%F)" \
             "${SECRET_FLAGS[@]}" -f "$DOCKERFILE" "$@" "$SRC/$CONTEXT"; }
-oom_hint() {
-  echo "💡 $(L "Si el log dice 'killed' o 'exit code: 137', al build le faltó memoria: súbela con ANDAMIO_BUILD_MEMORY en /etc/andamio/andamio.env (hoy $MEM)." \
-              "If the log says 'killed' or 'exit code: 137', the build ran out of memory: raise ANDAMIO_BUILD_MEMORY in /etc/andamio/andamio.env (now $MEM).")"
-}
 
 if grep -qiE '^[[:space:]]*FROM[[:space:]].+[[:space:]]AS[[:space:]]+test[[:space:]]*$' "$DOCKERFILE"; then
-  step "$(L "Etapa \"test\" del Dockerfile" "Dockerfile \"test\" stage")"
-  build --target test --output type=cacheonly || { oom_hint; fail "$(L "los tests fallaron" "the tests failed")"; }
+  step "Tests"
+  q build --target test --output type=cacheonly || fail "$(L "los tests fallaron" "the tests failed")" detail_tests
+  # "Tests:       2090 passed, 2090 total" de jest; sin esa línea, la etapa salió de la caché.
+  t=$(step_out | grep -E '^Tests: ' | tail -n 1 || true)
+  if [ -n "$t" ]; then
+    ok "$(grep -oE '[0-9]+ passed' <<< "$t" | cut -d' ' -f1)/$(grep -oE '[0-9]+ total' <<< "$t" | cut -d' ' -f1)"
+  else
+    ok "$(L "sin cambios (caché)" "unchanged (cache)")"
+  fi
 fi
 
-step "$(L "Imagen de la app" "App image") (${IMAGE##*/})"
-build ${TARGET:+--target "$TARGET"} --load -t "$IMAGE" || { oom_hint; fail "$(L "el build falló" "the build failed")"; }
+step "$(L "Imagen de la app" "App image")"
+q build ${TARGET:+--target "$TARGET"} --load -t "$IMAGE" || fail "$(L "el build falló" "the build failed")" detail_build
+ok
 
 step "$(L "Vulnerabilidades (Trivy)" "Vulnerabilities (Trivy)")"
 trivy() { docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$HOME/.cache/trivy:/root/.cache/trivy" \
             "$TRIVY_IMAGE" image --severity CRITICAL,HIGH --ignore-unfixed --scanners vuln --no-progress "$@"; }
-if ! trivy --exit-code 1 "$IMAGE"; then
+if ! q trivy --exit-code 1 "$IMAGE"; then
   docker image rm "$IMAGE" > /dev/null 2>&1 || true
-  echo "💡 $(L "Si vienen del gestor de paquetes de la imagen base (npm, pip, ...), quítalo de la etapa final del Dockerfile. Si vienen de tus dependencias, actualízalas." \
-              "If they come from the base image's package manager (npm, pip, ...), remove it from the Dockerfile's final stage. If they come from your dependencies, update them.")"
-  fail "$(L "la imagen tiene vulnerabilidades CRITICAL/HIGH con arreglo (tabla de arriba)" "the image has CRITICAL/HIGH vulnerabilities with a fix (table above)")"
+  fail "$(L "la imagen tiene vulnerabilidades CRITICAL/HIGH con arreglo" "the image has CRITICAL/HIGH vulnerabilities with a fix")" detail_trivy
 fi
+ok "$(L "nada que frene" "nothing blocking")"
 
 if [ "$MIGRATE" = image ] && [ -n "$MIGRATE_IMAGE" ]; then
   step "$(L "Imagen de migraciones" "Migrations image")"
-  build --target migrate --load -t "$MIGRATE_IMAGE" || { oom_hint; fail "$(L "el build de migraciones falló" "the migrations build failed")"; }
-  trivy --exit-code 0 "$MIGRATE_IMAGE" || true   # informativo, como en el pipeline
+  q build --target migrate --load -t "$MIGRATE_IMAGE" || fail "$(L "el build de migraciones falló" "the migrations build failed")" detail_build
+  q trivy --exit-code 0 "$MIGRATE_IMAGE" || true   # informativo, como en el pipeline
+  ok
 fi
 
 # Que la caché no crezca para siempre (se quedan las capas más usadas). Antes de cleanup, que
@@ -236,10 +356,18 @@ docker buildx prune --builder "$BUILDER" -f --max-used-space "$KEEP" > /dev/null
   || docker buildx prune --builder "$BUILDER" -f --keep-storage "$KEEP" > /dev/null 2>&1 || true
 cleanup
 
-step "$(L "Deploy" "Deploy") ($(L "build listo en" "build done in") $(( SECONDS - STARTED ))s)"
+# deploy-app.sh avisa por Telegram (bien o mal) y deja la versión anterior si falla.
+step "Deploy"
 trap - ERR
-if ANDAMIO_LOCAL_BUILD=1 "$INFRA/scripts/deploy-app.sh" "$APP" "$SHA" "${SHA:0:7}"; then
+if ANDAMIO_LOCAL_BUILD=1 q "$INFRA/scripts/deploy-app.sh" "$APP" "$SHA" "${SHA:0:7}"; then
+  ok
   echo ok > "$WORK/status"
+  echo
+  echo "✅ $APP ${SHA:0:7} $(L "en producción" "in production") · $(dur $(( SECONDS - STARTED )))"
 else
+  printf '✗ %s\n\n' "$(dur $(( SECONDS - STEP_T0 )))"
+  step_out | grep -vE '^==> |^[[:space:]]*$|^[[:space:]]*(Container|Network|Volume) ' | tail -n 40 | sed 's/^/    /' || true
+  echo
+  echo "   $(L "Log completo" "Full log"): andamio app build-log $APP --full"
   echo failed > "$WORK/status"; exit 1
 fi

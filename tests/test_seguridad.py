@@ -84,6 +84,7 @@ def test_init_completes_the_security_config(andamio, tmp_path, monkeypatch):
     monkeypatch.setattr(andamio, "CONFIG", cfg)
     monkeypatch.setattr(andamio, "SOPS_CONFIG", tmp_path / ".sops.yaml")
     monkeypatch.setattr(andamio, "forge_out", lambda what: {"name": "GitHub", "registry": "ghcr.io"}[what])
+    monkeypatch.setattr(andamio, "COPIES", tmp_path / "copias")   # no las de tu máquina
     assert andamio.is_partial_config()
 
     import yaml
@@ -96,6 +97,44 @@ def test_init_completes_the_security_config(andamio, tmp_path, monkeypatch):
     assert full["andamio_ssh_host_key"] == pre["andamio_ssh_host_key"], "la huella verificada no se pierde"
     assert (full["andamio_user"], full["andamio_ssh_port"], full["andamio_server_ip"]) == ("geo", 24567, "192.0.2.1")
     assert full["andamio_domain"] == "ejemplo.com" and full["andamio_repo"].endswith("tu-usuario/tu-andamio.git")
+
+
+def test_second_server_gets_its_own_vpn(andamio, tmp_path, monkeypatch):
+    """Dos servidores con la misma red de VPN no pueden tener sus túneles prendidos a la vez, y el
+    archivo del segundo pisaría el del primero."""
+    import yaml
+
+    def copy(name: str, text: str) -> Path:
+        cfg = tmp_path / name / "ansible" / "group_vars" / "all.yml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(text)
+        return tmp_path / name
+
+    copies = tmp_path / "copias"
+    monkeypatch.setattr(andamio, "COPIES", copies)
+    new = tmp_path / "nueva"
+    (new / "ansible" / "group_vars").mkdir(parents=True)
+    monkeypatch.setattr(andamio, "ROOT", new)
+    monkeypatch.setattr(andamio, "CONFIG", new / "ansible" / "group_vars" / "all.yml")
+    monkeypatch.setattr(andamio, "SOPS_CONFIG", new / ".sops.yaml")
+    monkeypatch.setattr(andamio, "forge_out", lambda what: {"name": "GitHub", "registry": "ghcr.io"}[what])
+    assert andamio.free_vpn_prefix("192.0.2.2") == "10.8.0", "un solo servidor: la de siempre"
+
+    first = copy("primera", "andamio_server_ip: 192.0.2.1\n")   # sin la variable: usa 10.8.0
+    copies.write_text(f"{first}\n")
+    assert andamio.free_vpn_prefix("192.0.2.1") == "10.8.0", "el mismo servidor en otra copia"
+    assert andamio.free_vpn_prefix("192.0.2.2") == "10.9.0"
+    second = copy("segunda", "andamio_server_ip: 192.0.2.3\nandamio_vpn_prefix: \"10.9.0\"\n")
+    copies.write_text(f"{first}\n{second}\n")
+    assert andamio.free_vpn_prefix("192.0.2.2") == "10.10.0"
+
+    a = {"ip": "192.0.2.2", "user": "geo", "port": "24567", "domain": "produccion-europa.ejemplo.com", "tls": "http",
+         "email": "tu@ejemplo.com", "owner": "tu-usuario", "repo": "tu-usuario/tu-andamio", "monitoring": "auto"}
+    andamio.write_config(a, "age1ejemplo")
+    cfg = yaml.safe_load(andamio.CONFIG.read_text())
+    assert cfg["andamio_vpn_prefix"] == "10.10.0" and andamio.vpn_prefix(cfg) == "10.10.0"
+    client = cfg["wireguard_first_client"]
+    assert client.startswith("mi-pc-") and len(client) <= 15, "nombre de interfaz válido en Linux"
 
 
 def test_platform_commands_explain_a_security_only_copy(fake_copy, env):

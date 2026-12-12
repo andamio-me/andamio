@@ -113,7 +113,9 @@ usage() {
   andamio app deploy <nombre>                (despliega de nuevo lo último de main que salió bien, sin push)
   andamio app deploy <nombre> --build [<commit>]   (construye en el servidor, sin GitHub Actions; sin
                                              commit, lo último de su rama. Sigue aunque cierres la terminal)
-  andamio app build-log <nombre>             (el log del último build en el servidor; lo sigue si corre)
+  andamio app build-log <nombre> [--full]    (el resumen del último build en el servidor, o todo con --full; lo sigue si corre)
+  andamio app autobuild on|off|status <nombre>   (deploy al hacer push sin Actions: el servidor mira
+                                             la rama cada minuto y construye ahí; on apaga su workflow)
   andamio app db import <nombre> [--replace] (trae una base PostgreSQL de otro lado: Railway, Render...;
                                              la URL se pide oculta. Compara las filas al terminar)
   andamio app migrate-baseline <nombre>      (Prisma: marca como aplicadas las migraciones que la base
@@ -158,7 +160,9 @@ usage() {
   andamio app deploy <name>                  (deploys main's latest successful build again, no push)
   andamio app deploy <name> --build [<commit>]   (builds on the server, no GitHub Actions; no commit:
                                              its branch's latest. Keeps going if you close the terminal)
-  andamio app build-log <name>               (the last server build's log; follows it if running)
+  andamio app build-log <name> [--full]      (the last server build's summary, or everything with --full; follows it if running)
+  andamio app autobuild on|off|status <name>   (deploy on push without Actions: the server checks the
+                                             branch every minute and builds there; on turns off its workflow)
   andamio app db import <name> [--replace]   (brings a PostgreSQL database from elsewhere: Railway,
                                              Render...; the URL is asked hidden. Compares rows at the end)
   andamio app migrate-baseline <name>        (Prisma: marks the migrations the database already has as
@@ -1498,15 +1502,114 @@ app_build() {  # app_build <nombre> [<commit>]
   L "  Puedes cerrar la terminal: el build sigue en el servidor. Para volver a verlo: andamio app build-log $name" \
     "  You can close the terminal: the build keeps going on the server. To see it again: andamio app build-log $name"
   echo
-  ssh -n "$SERVER" "/srv/andamio/infra/scripts/build-app.sh --follow $name" \
+  follow_build "$name" \
     || die "$(L "El build o el deploy falló (la causa, arriba). Sigue corriendo la versión anterior." "The build or the deploy failed (cause above). The previous version keeps running.")"
   echo "✓ $(L "$name desplegada (construida en el servidor)" "$name deployed (built on the server)")"
+}
+
+# andamio app autobuild on|off|status <nombre>: deploy al hacer push sin GitHub Actions. El
+# servidor mira la rama cada minuto (scripts/autobuild.sh, andamio-autobuild.timer) con una llave
+# de SOLO LECTURA de ese repo, generada allá (la privada no sale del servidor), y construye ahí.
+# on apaga el workflow de Actions de la app (sigue en el repo): si no, cada push desplegaría dos
+# veces. off deja todo como estaba: workflow prendido, llave fuera de GitHub y del servidor.
+app_autobuild() {
+  local sub=${1:-} name=${2:-}
+  case $sub in on | off | status) ;; *) usage ;; esac
+  [ -n "$name" ] || usage; valid_name "$name"
+  local f=$INFRA/apps/$name/app.yml
+  [ -f "$f" ] || no_app "$name"
+  local repo br wf url title=andamio-build-$name wfile on=0
+  read -r repo br wf <<< "$(app_ci "$f" "$name")"
+  wfile=${wf:-andamio.yml}
+  url=$(forge clone-url "$repo")
+  grep -qx 'build: server' "$f" && on=1
+
+  if [ "$sub" = status ]; then
+    if [ "$on" = 1 ]; then
+      echo "$name: $(L "se construye en el servidor al hacer push a" "built on the server on push to") $br ($repo)"
+    else
+      echo "$name: $(L "despliega con GitHub Actions (andamio app autobuild on $name para cambiarlo)" "deploys with GitHub Actions (andamio app autobuild on $name to change it)")"
+    fi
+    ssh -n "$SERVER" "systemctl is-active -q andamio-autobuild.timer && echo '  timer: $(L activo active)' || echo '  timer: $(L "no instalado (andamio app autobuild on $name lo instala)" "not installed (andamio app autobuild on $name installs it)")'
+      s=~/.cache/andamio-build/$name; [ -f \$s/seen ] && echo \"  $(L 'último commit visto' 'last commit seen'): \$(cut -c1-7 \$s/seen)\"
+      [ -f \$s/status ] && echo \"  $(L 'último build' 'last build'): \$(cat \$s/status) (\$(date -r \$s/status '+%F %H:%M'))\"; true"
+    return
+  fi
+
+  no_uncommitted
+  if [ "$sub" = on ]; then
+    if [ "$on" = 1 ]; then
+      L "$name ya se construye en el servidor: reviso que todo esté en su lugar" "$name is already built on the server: checking everything is in place"; echo
+    fi
+    step "$(L "Llave de solo lectura en el servidor (solo para $repo)" "Read-only key on the server (only for $repo)")"
+    local pub tmp
+    pub=$(ssh "$SERVER" "set -e; umask 077
+      k=~/.ssh/id_ed25519_app_$name
+      [ -f \$k ] || ssh-keygen -q -t ed25519 -N '' -C '$title' -f \$k
+      install -m 700 -d ~/.cache/andamio-build/$name
+      echo '$url' > ~/.cache/andamio-build/$name/remote
+      grep -q '^$(forge ssh-host) ' ~/.ssh/known_hosts 2> /dev/null || cat >> ~/.ssh/known_hosts
+      cat \$k.pub" <<< "$(forge known-hosts)") || die "$(L "No pude preparar la llave en el servidor" "Couldn't prepare the key on the server")"
+    tmp=$(mktemp); tail -n 1 <<< "$pub" > "$tmp"
+    if forge deploy-key-has "$repo" "$title" "$tmp"; then
+      echo "✓ $(L "Ya registrada en $repo" "Already registered on $repo")"
+    else
+      forge deploy-key-add "$repo" "$title" "$tmp" || { rm -f "$tmp"; die "$(L "$repo rechazó la llave" "$repo rejected the key")"; }
+      echo "✓ $(L "Registrada en $repo como deploy key de solo lectura ($title)" "Registered on $repo as a read-only deploy key ($title)")"
+    fi
+    rm -f "$tmp"
+    ssh -n "$SERVER" "GIT_SSH_COMMAND='ssh -i ~/.ssh/id_ed25519_app_$name -o IdentitiesOnly=yes -o BatchMode=yes' git ls-remote '$url' 'refs/heads/$br' | grep -q ." \
+      || die "$(L "El servidor no puede leer $br de $repo con esa llave" "The server can't read $repo's $br with that key")"
+    echo "✓ $(L "El servidor lee $br de $repo" "The server reads $repo's $br")"
+
+    if [ "$on" = 0 ]; then
+      echo "build: server" >> "$f"
+      git -C "$INFRA" add "apps/$name/app.yml"
+      git -C "$INFRA" commit -qm "feat(apps): $name se construye en el servidor al hacer push (andamio app autobuild on)"
+      push_infra
+    fi
+    ssh -n "$SERVER" "$SERVER_PULL"
+    if ! ssh -n "$SERVER" "systemctl is-active -q andamio-autobuild.timer"; then
+      step "$(L "Instalar el timer en el servidor (pide tu contraseña de sudo)" "Install the timer on the server (asks for your sudo password)")"
+      "$INFRA/bin/andamio" _apply || die "$(L "No pude instalar el timer: andamio _apply" "Couldn't install the timer: andamio _apply")"
+    fi
+    step "$(L "GitHub Actions" "GitHub Actions")"
+    forge ci-workflow-off "$repo" "$wfile" \
+      && echo "✓ $(L "Apagué $wfile en $repo: si no, cada push desplegaría dos veces (sigue en el repo)" "Turned off $wfile in $repo: otherwise every push would deploy twice (it stays in the repo)")" \
+      || L "! No pude apagar $wfile en $repo: apágalo tú (Actions → $wfile → Disable workflow) o cada push desplegará dos veces" \
+           "! Couldn't turn off $wfile in $repo: do it yourself (Actions → $wfile → Disable workflow) or every push will deploy twice"
+    echo
+    L "✓ Listo: cada push a $br que toque $name se construye y despliega en el servidor (en ~1 min).
+  Ver cómo va: andamio app build-log $name · volver a Actions: andamio app autobuild off $name" \
+      "✓ Done: every push to $br that touches $name is built and deployed on the server (within ~1 min).
+  Watch it: andamio app build-log $name · back to Actions: andamio app autobuild off $name"
+    echo
+  else
+    [ "$on" = 1 ] || die "$(L "$name no se construye en el servidor: nada que apagar" "$name isn't built on the server: nothing to turn off")"
+    sed -i '/^build: server$/d' "$f"
+    git -C "$INFRA" add "apps/$name/app.yml"
+    git -C "$INFRA" commit -qm "feat(apps): $name vuelve a desplegar con GitHub Actions (andamio app autobuild off)"
+    push_infra
+    ssh -n "$SERVER" "$SERVER_PULL; rm -f ~/.ssh/id_ed25519_app_$name ~/.ssh/id_ed25519_app_$name.pub ~/.cache/andamio-build/$name/remote ~/.cache/andamio-build/$name/seen; rm -rf ~/.cache/andamio-build/$name/mirror.git"
+    forge deploy-key-rm "$repo" "$title" && echo "✓ $(L "Llave $title quitada de $repo" "Key $title removed from $repo")"
+    forge ci-workflow-on "$repo" "$wfile" && echo "✓ $(L "$wfile prendido otra vez en $repo: el próximo push despliega por Actions" "$wfile turned back on in $repo: the next push deploys through Actions")"
+  fi
 }
 
 app_build_log() {
   local name=${1:-}; [ -n "$name" ] || usage; valid_name "$name"
   [ -f "$INFRA/apps/$name/app.yml" ] || no_app "$name"
-  ssh -n "$SERVER" "/srv/andamio/infra/scripts/build-app.sh --follow $name"
+  local full=""
+  case ${2:-} in "") ;; --full) full=" --full" ;; *) usage ;; esac
+  follow_build "$name" "$full"
+}
+
+# Sigue el build en el servidor. Con terminal de los dos lados, ssh -tt le da una al servidor y
+# build-app.sh anima el paso en curso; sin ella (un script, un pipe), el log tal cual.
+follow_build() {  # follow_build <app> [" --full"]
+  local tty=-n
+  if [ -t 0 ] && [ -t 1 ]; then tty=-tt; fi
+  ssh "$tty" "$SERVER" "/srv/andamio/infra/scripts/build-app.sh --follow $1${2:-}"
 }
 
 # andamio app db import <nombre> [--replace]: trae una base PostgreSQL de otro lado (Railway,
@@ -1782,6 +1885,7 @@ case ${1:-} in
   restart) shift; app_restart "$@" ;;
   deploy) shift; app_deploy "$@" ;;
   build-log) shift; app_build_log "$@" ;;
+  autobuild) shift; app_autobuild "$@" ;;
   db) shift; app_db "$@" ;;
   migrate-baseline) shift; app_migrate_baseline "$@" ;;
   revert) shift; app_revert "$@" ;;

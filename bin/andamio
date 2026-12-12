@@ -976,6 +976,28 @@ has a firewall (Azure, AWS, Oracle, Google Cloud), that's where you'll open this
     return user, port
 
 
+VPN_PREFIX = "10.8.0"   # la red de la VPN si la configuración no dice otra (siempre /24)
+
+
+def vpn_prefix(cfg: dict) -> str:
+    return str(cfg.get("andamio_vpn_prefix") or VPN_PREFIX)
+
+
+def free_vpn_prefix(ip: str) -> str:
+    """La red de la VPN para un servidor nuevo: 10.8.0, o la primera 10.N.0 que no use ninguna de
+    tus otras copias. Con la misma red en dos servidores, sus túneles chocan en tu máquina."""
+    import yaml
+    taken = set()
+    for copy in known_copies():
+        try:
+            cfg = yaml.safe_load((copy / "ansible" / "group_vars" / "all.yml").read_text()) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        if copy != ROOT and str(cfg.get("andamio_server_ip")) != ip:
+            taken.add(vpn_prefix(cfg))
+    return next(p for p in (f"10.{n}.0" for n in range(8, 255)) if p not in taken)
+
+
 def is_partial_config() -> bool:
     """¿La configuración es solo la de `andamio seguridad` (sin dominio ni repo)?"""
     return CONFIG.exists() and "andamio_server_ip:" in CONFIG.read_text() and "andamio_repo:" not in CONFIG.read_text()
@@ -1003,10 +1025,18 @@ def write_config(a: dict, recipient: str, pre: dict | None = None) -> None:
         "registry": ("registro de las imágenes de tus apps", "registry for your apps' images"),
         "backups": ("se activa con andamio backups", "turned on by andamio backups"),
         "telegram": ("se activa con su configuración (bot y chat)", "turned on with its configuration (bot and chat)"),
+        "vpn": ("red de la VPN, distinta de la de tus otros servidores",
+                "VPN network, different from your other servers'"),
         "pipeline": ("el pipeline público de tus apps (versiones fijas: andamio app ci-update)",
                      "your apps' public pipeline (pinned versions: andamio app ci-update)"),
     }.items()}
     pre = pre or {}
+    # Otro servidor tuyo ya usa la red de siempre: esta VPN va en otra, y el archivo de tu PC con
+    # otro nombre (el túnel se llama como él; 15 caracteres es el máximo en Linux).
+    vpn, net = "", free_vpn_prefix(a["ip"])
+    if net != VPN_PREFIX:
+        client = f"mi-pc-{a['domain'].split('.')[0]}"[:15].rstrip("-")
+        vpn = f"andamio_vpn_prefix: \"{net}\"        # {c['vpn']}\nwireguard_first_client: {client}\n"
     if pre:   # la de `andamio seguridad`: se reescribe completa, con lo que ya tenía
         CONFIG.unlink()
     host_key = pre.get("andamio_ssh_host_key") or ""
@@ -1031,7 +1061,7 @@ andamio_repo: git@github-andamio:{a['repo']}.git{pipeline}
 andamio_monitoring: {a['monitoring']}
 andamio_backups: false              # {c['backups']}
 andamio_telegram: false             # {c['telegram']}
-""")
+{vpn}""")
 
 
 def encrypt(path: Path, values: dict[str, str]) -> None:
@@ -2291,15 +2321,16 @@ def cmd_servidor(args: argparse.Namespace) -> None:
         step_platform(cfg, alias)
     finally:
         wipe_sudo()
+    vpn_file = f"~/andamio-vpn/{cfg.get('wireguard_first_client') or 'mi-pc'}.conf"
     title(L("Listo: tu VPS está seguro y preparado", "Done: your VPS is secure and ready"))
     note(L(f"""
-VPN: importa ~/andamio-vpn/mi-pc.conf en la app de WireGuard (paneles privados solo por VPN);
-  celular: qrencode -t ansiutf8 < ~/andamio-vpn/mi-pc.conf y escanéalo con la app.
+VPN: importa {vpn_file} en la app de WireGuard (paneles privados solo por VPN);
+  celular: qrencode -t ansiutf8 < {vpn_file} y escanéalo con la app.
 Grafana (si tu monitoreo es completo): https://grafana.{cfg.get('andamio_domain')} con la VPN.
 Primera app:  andamio app create <nombre> --repo <dueño/repo>   (queda en https://<nombre>.{cfg.get('andamio_domain')})
 Chequeo de seguridad:  andamio estado     Backups:  andamio backups""", f"""
-VPN: import ~/andamio-vpn/mi-pc.conf into the WireGuard app (private panels only over the VPN);
-  phone: qrencode -t ansiutf8 < ~/andamio-vpn/mi-pc.conf and scan it with the app.
+VPN: import {vpn_file} into the WireGuard app (private panels only over the VPN);
+  phone: qrencode -t ansiutf8 < {vpn_file} and scan it with the app.
 Grafana (if your monitoring is completo): https://grafana.{cfg.get('andamio_domain')} over the VPN.
 First app:  andamio app create <name> --repo <owner/repo>   (it lives at https://<name>.{cfg.get('andamio_domain')})
 Security check:  andamio status     Backups:  andamio backups"""))
@@ -6414,7 +6445,7 @@ def internet_port_rows(cfg: dict, alias: str, listening: list[int], expected: se
     # También el 22, si algo tuyo lo usa a propósito (con SSH en otro puerto).
     opened = {int(p["port"]): p.get("motivo", "") for p in cfg.get("andamio_open_ports") or [] if str(p.get("port", "")).isdigit()}
     expected = expected | set(opened)
-    on_vpn = remote(alias, 'echo "${SSH_CLIENT%% *}"').stdout.strip().startswith("10.8.0.")
+    on_vpn = remote(alias, 'echo "${SSH_CLIENT%% *}"').stdout.strip().startswith(vpn_prefix(cfg) + ".")
     net = []
     if on_vpn:
         return net, True

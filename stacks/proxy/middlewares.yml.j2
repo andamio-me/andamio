@@ -4,7 +4,7 @@ http:
     vpn-only:
       ipAllowList:
         sourceRange:
-          - 10.8.0.0/24        # clientes WireGuard
+          - {{ andamio_vpn_prefix }}.0/24        # clientes WireGuard
           - 172.16.0.0/12      # contenedores (p. ej. Uptime Kuma revisando Grafana)
           - {{ andamio_server_ip }}/32    # el propio VPS (push del backup a Kuma)
 

@@ -38,5 +38,23 @@ Coolify y Kamal compilan en el servidor; andamio no tenía esa opción.
   (`deploy-app.sh` guarda la actual y la anterior).
 - El build usa CPU y RAM del servidor de producción, dentro de sus límites. Si un build se queda
   sin memoria (`exit code: 137`), se suben los límites, no se quitan.
-- Pendiente: el deploy automático al hacer push sin Actions (un webhook o un timer en el servidor,
-  con una llave de solo lectura por repo).
+
+## Deploy al hacer push (`andamio app autobuild on <app>`)
+- El servidor **sondea** y no recibe un webhook: `andamio-autobuild.timer` corre
+  `scripts/autobuild.sh` un minuto después de que termina la vuelta anterior. Por cada app con
+  `build: server` en su `app.yml` hace un `git ls-remote` de su rama (unos bytes). Así nada escucha
+  desde internet y no hay un secreto de webhook que cuidar; el precio es hasta un minuto de espera.
+- Cada app tiene su propia llave de **solo lectura** (`~/.ssh/id_ed25519_app_<app>`, deploy key
+  `andamio-build-<app>` en su repo), generada en el servidor: la privada nunca sale de ahí. GitHub
+  no deja usar la misma deploy key en dos repos.
+- Solo construye si el commit toca la app, con las mismas reglas que el workflow de Actions: su
+  carpeta, `watch:` y, si se construye desde la raíz, los manifiestos de la raíz
+  (`tests/test_build_app.py` revisa que sean los mismos). Un force push o un historial desconocido
+  construye: mejor un build de más que un deploy de menos.
+- `on` apaga el workflow de Actions de la app (sigue en el repo): con los dos prendidos, cada push
+  desplegaría dos veces. `off` lo deja todo como estaba: workflow prendido, llave fuera de GitHub y
+  del servidor.
+- El servicio es `oneshot`: systemd mata lo que quede al terminar, así que el timer corre el build
+  en primer plano (`build-app.sh --foreground`) y una app espera a la otra.
+- Un build que falla no se reintenta cada minuto (lo avisa Telegram): el próximo push, o
+  `andamio app deploy <app> --build`.

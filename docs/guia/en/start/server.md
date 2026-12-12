@@ -87,7 +87,8 @@ When it's done, close `22` in your provider's firewall.
 
 ## The VPN
 
-Your first device is in `~/andamio-vpn/mi-pc.conf`. Import it in the WireGuard app; for your
+Your first device is in `~/andamio-vpn/mi-pc.conf` (if you already have another andamio server,
+`mi-pc-<server>.conf`, with its own network: both tunnels can be on). Import it in the WireGuard app; for your
 phone, show it as a QR code:
 
 ```bash

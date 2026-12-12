@@ -88,7 +88,8 @@ Al terminar, cierra el `22` en el firewall de tu proveedor.
 
 ## La VPN
 
-Tu primer dispositivo queda en `~/andamio-vpn/mi-pc.conf`. Impórtalo en la app de
+Tu primer dispositivo queda en `~/andamio-vpn/mi-pc.conf` (si ya tienes otro servidor con andamio,
+`mi-pc-<servidor>.conf`, con su propia red: los dos túneles pueden estar prendidos). Impórtalo en la app de
 WireGuard; para el celular, muéstralo como QR:
 
 ```bash
