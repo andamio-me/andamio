@@ -31,10 +31,11 @@ services:
     env_file: .env            # CF_DNS_API_TOKEN (desde secrets.sops.env)
     ports:
       # Explícito en todas las interfaces: Docker publica en 127.0.0.1 por defecto (daemon.json).
+      # Solo IPv4, a propósito. Las redes de Docker no tienen IPv6: lo que llega por [::] lo reenvía
+      # docker-proxy con la IP interna 172.x, que vpn-only acepta (son los contenedores). Con [::]
+      # publicado, cualquiera abría las páginas privadas sin la VPN (2026-12-12).
       - "0.0.0.0:80:80"
-      - "[::]:80:80"
       - "0.0.0.0:443:443"
-      - "[::]:443:443"
       - "127.0.0.1:8080:8080"   # dashboard: solo por túnel SSH
     volumes:
       - ./traefik.yml:/etc/traefik/traefik.yml:ro

@@ -196,6 +196,14 @@ else
 fi
 
 # --- VPN ---
+# Por IPv6, Docker le muestra a Traefik una IP interna, que vpn-only acepta: las páginas privadas
+# quedarían abiertas a cualquiera (ver stacks/proxy/compose.yaml).
+if ss -H -tln 2> /dev/null | awk '{ print $4 }' | grep -E '^(\[::\]|\*):(80|443)$' > /dev/null; then
+  fail VPN "$(L "Traefik escucha por IPv6: las páginas privadas se pueden abrir sin la VPN" "Traefik listens on IPv6: private pages can be opened without the VPN")" \
+    "$(L "andamio update y andamio servidor" "andamio update and andamio server")"
+else
+  ok VPN "$(L "Las páginas privadas no se pueden abrir por IPv6 saltándose la VPN" "Private pages can't be opened over IPv6 skipping the VPN")"
+fi
 if wg show wg0 > /dev/null 2>&1; then
   ok VPN "$(L "WireGuard activo ($(wg show wg0 peers | wc -l) dispositivos)" "WireGuard active ($(wg show wg0 peers | wc -l) devices)")"
 else

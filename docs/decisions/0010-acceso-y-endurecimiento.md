@@ -26,3 +26,14 @@
 - **Secretos cifrados en el repo** (sops + age). Hoy: `.env` con `chmod 600`,
   respaldados cifrados en B2.
 - Si cambias el estado de la VPN, las sesiones SSH abiertas se cortan (cambia la IP de origen).
+
+## Corrección (2026-12-12): Traefik solo escucha en IPv4
+Traefik publicaba 80 y 443 también en `[::]`. Las redes de Docker no tienen IPv6, así que esas
+conexiones las reenvía `docker-proxy` y Traefik las ve venir de la puerta de enlace de su red
+(172.x), un rango que `vpn-only` acepta porque es el de los contenedores. Quien conectara por la
+IPv6 del servidor con el nombre de un panel entraba **sin la VPN**. No había registros AAAA, pero
+la dirección se puede averiguar y los nombres salen en los registros públicos de certificados.
+
+Ahora solo se publica en `0.0.0.0`: por IPv4, Docker conserva la IP de origen y `vpn-only` decide
+bien. `andamio estado` falla si algo vuelve a escuchar en el 80 o el 443 por IPv6. Dar servicio por
+IPv6 pediría antes redes de Docker con IPv6, para que la IP de origen llegue entera.

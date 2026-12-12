@@ -162,6 +162,19 @@ def test_declared_env_passes_only_safe_values(andamio):
     assert andamio.declared_env({}) == "OPEN_PORTS='' SOCKET_OK=''"
 
 
+def test_nothing_is_published_on_ipv6(andamio):
+    """Las redes de Docker no tienen IPv6: lo publicado en [::] llega a Traefik con una IP interna
+    (172.x) y vpn-only lo deja pasar. Así se abrían los paneles sin la VPN (2026-12-12)."""
+    import yaml
+    for f in sorted((andamio.ROOT / "stacks").glob("*/compose.yaml")):
+        for name, svc in ((yaml.safe_load(f.read_text()) or {}).get("services") or {}).items():
+            for port in svc.get("ports") or []:
+                host = str(port.get("host_ip", "") if isinstance(port, dict) else port)
+                assert "::" not in host, f"{f.parent.name}/{name} publica en IPv6: {port}"
+    check = (andamio.ROOT / "scripts" / "security-check.sh").read_text()
+    assert "Traefik escucha por IPv6" in check
+
+
 def test_security_check_accepts_what_you_declared(andamio):
     """Un puerto de andamio_open_ports o un contenedor de andamio_docker_socket no es una falla."""
     script = (andamio.ROOT / "scripts" / "security-check.sh").read_text()

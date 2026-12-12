@@ -27,7 +27,7 @@ del endurecimiento encontró huecos:
   `LoginGraceTime 20`, `MaxStartups 10:30:60`, sin X11, sin reenviar el agente, solo túneles
   hacia el servidor (`AllowTcpForwarding local`: el panel los usa).
 - **Docker** seguro por defecto: `"ip": "127.0.0.1"` (un puerto publicado sin IP queda local;
-  Traefik declara 80/443 en `0.0.0.0` y `[::]`) y `"no-new-privileges": true` para todos.
+  Traefik declara 80/443 en `0.0.0.0`; no en `[::]`, ver ADR 0010) y `"no-new-privileges": true` para todos.
 - **Traefik:** `rate-limit` por IP en todas las apps públicas (`andamio_rate_average` 100/s,
   `andamio_rate_burst` 300). Antes que las cabeceras: lo que se pasa no llega a la app.
 - **sysctl** de red y kernel explícitos (no depender de la imagen del proveedor).
