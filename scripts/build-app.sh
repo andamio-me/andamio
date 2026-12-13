@@ -141,6 +141,8 @@ LC_CTYPE=C.UTF-8   # ${#nombre} cuenta letras y no bytes: "Código" se alinea co
 : > "$FULL"; chmod 600 "$FULL"
 
 dur() { if [ "$1" -ge 60 ]; then printf '%dm %02ds' $(( $1 / 60 )) $(( $1 % 60 )); else printf '%ss' "$1"; fi; }
+# El avance, para el dashboard (scripts/build-report.py). Nunca frena ni hace fallar un build.
+report() { timeout 10 "$INFRA/scripts/build-report.py" "$WORK/report.json" "$@" > /dev/null 2>&1 || true; }
 # Un paso: su nombre sin salto de línea (quien sigue el log ve en qué va) y, al terminar, ✓ o ✗
 # con lo que tardó. Lo que escriben las herramientas va a $FULL con q.
 STEP='' STEP_T0=$SECONDS STEP_FROM=1
@@ -149,8 +151,9 @@ step() {
   printf '\n==> %s\n' "$1" >> "$FULL"
   local pad=$(( 26 - ${#1} )); [ "$pad" -ge 1 ] || pad=1
   printf '  %s%*s' "$1" "$pad" ''
+  report step "$1" ${WAITING:+--wait}
 }
-ok() { printf '✓ %s\n' "${1:+$1 · }$(dur $(( SECONDS - STEP_T0 )))"; STEP=; }
+ok() { printf '✓ %s\n' "${1:+$1 · }$(dur $(( SECONDS - STEP_T0 )))"; STEP=; report "done" "${1:-}"; }
 q() { "$@" >> "$FULL" 2>&1; }
 # La salida del paso en curso, sin colores ni el prefijo de BuildKit ("#23 151.9 ").
 step_out() { tail -n +"$STEP_FROM" "$FULL" | sed -E 's/\x1b\[[0-9;]*m//g; s/^#[0-9]+ [0-9.]+ //'; }
@@ -201,7 +204,7 @@ take_turn() {
   exec 8>> "${WORK%/*}/builder.lock"
   if ! flock -n 8; then
     local who; who=$(cat "${WORK%/*}/builder.app" 2> /dev/null || true)
-    step "$(L "En espera de ${who:-otra app}" "Waiting for ${who:-another app}")"
+    WAITING=1 step "$(L "En espera de ${who:-otra app}" "Waiting for ${who:-another app}")"
     flock -w 7200 8 || fail "$(L "otro build lleva más de 2 horas en el servidor" "another build has been running on the server for over 2 hours")"
     ok
   fi
@@ -226,6 +229,7 @@ fail() {  # fail <motivo> [función que explica el fallo, detail_tail si no se d
   echo "❌ $why. $(L "Sigue corriendo la versión anterior." "The previous version keeps running.")"
   echo "   $(L "Log completo" "Full log"): andamio app build-log $APP --full"
   echo failed > "$WORK/status"
+  head -n 25 <<< "$d" | report end failed "$why"
   local msg; msg="❌ $(L "Build de $APP (${SHA:0:7}) falló" "Build of $APP (${SHA:0:7}) failed")${STEP:+ (${STEP})}: $why. $(L "Sigue corriendo la versión anterior." "The previous version keeps running.")"
   [ -z "$d" ] || msg+=$'\n\n'$(head -n 25 <<< "$d")
   notify "$msg"
@@ -235,6 +239,7 @@ trap 'fail "$(L "error inesperado en la línea $LINENO" "unexpected error at lin
 
 echo "$APP @ ${SHA:0:7} · $(date -u '+%F %H:%M') UTC" | tee -a "$FULL"
 echo
+report start "$APP" "$SHA"
 # El servidor tiene la configuración al día (app.yml, compose) antes de leerla.
 q flock "$INFRA/.git/andamio-pull.lock" git -C "$INFRA" pull --ff-only --quiet origin main \
   || fail "$(L "no pude poner al día $INFRA" "couldn't update $INFRA")"
@@ -244,6 +249,7 @@ rm -rf "$SRC"
 q git clone -q "$WORK/src.bundle" "$SRC" || fail "$(L "no pude abrir el código recibido" "couldn't open the received code")"
 q git -C "$SRC" -c advice.detachedHead=false checkout -q "$SHA" \
   || fail "$(L "el commit ${SHA:0:7} no está en lo que llegó" "commit ${SHA:0:7} isn't in what arrived")"
+report title "$(git -C "$SRC" log -1 --format=%s "$SHA")"
 
 # Qué construir: dir/context/migrate de app.yml (como en el workflow de la app) y, del workflow
 # del repo, target y build_secrets (lo que app-build.yml recibe en with:).
@@ -282,6 +288,14 @@ IMAGES=$(cd "$DIR" && TAG=$SHA docker compose --profile migrate config --images 
 IMAGE=$(grep -v -- '-migrate:' <<< "$IMAGES" | grep -m1 ":$SHA$" || true)
 MIGRATE_IMAGE=$(grep -m1 -- "-migrate:$SHA$" <<< "$IMAGES" || true)
 [ -n "$IMAGE" ] || fail "$(L "el compose de $APP no usa una imagen con TAG" "$APP's compose doesn't use an image with TAG")"
+HAS_TESTS=0
+grep -qiE '^[[:space:]]*FROM[[:space:]].+[[:space:]]AS[[:space:]]+test[[:space:]]*$' "$DOCKERFILE" && HAS_TESTS=1
+# Los pasos que vienen, con los mismos nombres de abajo: el dashboard los enseña de antemano.
+PLAN=("$(L "Código" "Code")" "$(L "Secretos (gitleaks)" "Secrets (gitleaks)")")
+[ "$HAS_TESTS" = 0 ] || PLAN+=("Tests")
+PLAN+=("$(L "Imagen de la app" "App image")" "$(L "Vulnerabilidades (Trivy)" "Vulnerabilities (Trivy)")")
+if [ "$MIGRATE" = image ] && [ -n "$MIGRATE_IMAGE" ]; then PLAN+=("$(L "Imagen de migraciones" "Migrations image")"); fi
+report plan "${PLAN[@]}" "Deploy"
 ok
 
 step "$(L "Secretos (gitleaks)" "Secrets (gitleaks)")"
@@ -339,7 +353,7 @@ build() { docker buildx build --builder "$BUILDER" --progress plain --build-arg 
             --build-arg "BUILD_DAY=$(date -u +%F)" \
             "${SECRET_FLAGS[@]}" -f "$DOCKERFILE" "$@" "$SRC/$CONTEXT"; }
 
-if grep -qiE '^[[:space:]]*FROM[[:space:]].+[[:space:]]AS[[:space:]]+test[[:space:]]*$' "$DOCKERFILE"; then
+if [ "$HAS_TESTS" = 1 ]; then
   step "Tests"
   q build --target test --output type=cacheonly || fail "$(L "los tests fallaron" "the tests failed")" detail_tests
   # "Tests:       2090 passed, 2090 total" de jest; sin esa línea, la etapa salió de la caché.
@@ -384,11 +398,14 @@ trap - ERR
 if ANDAMIO_LOCAL_BUILD=1 q "$INFRA/scripts/deploy-app.sh" "$APP" "$SHA" "${SHA:0:7}"; then
   ok
   echo ok > "$WORK/status"
+  report end success
   echo
   echo "✅ $APP ${SHA:0:7} $(L "en producción" "in production") · $(dur $(( SECONDS - STARTED )))"
 else
   printf '✗ %s\n\n' "$(dur $(( SECONDS - STEP_T0 )))"
-  step_out | grep -vE '^==> |^[[:space:]]*$|^[[:space:]]*(Container|Network|Volume) ' | tail -n 40 | sed 's/^/    /' || true
+  why=$(step_out | grep -vE '^==> |^[[:space:]]*$|^[[:space:]]*(Container|Network|Volume) ' | tail -n 40 || true)
+  sed 's/^/    /' <<< "$why"
+  tail -n 25 <<< "$why" | report end failed "$(L "el deploy falló" "the deploy failed")"
   echo
   echo "   $(L "Log completo" "Full log"): andamio app build-log $APP --full"
   echo failed > "$WORK/status"; exit 1
