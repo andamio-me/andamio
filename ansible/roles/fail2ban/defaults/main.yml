@@ -1,2 +1,2 @@
 # La red de la VPN (ver el rol wireguard): fail2ban nunca bloquea a sus clientes.
-andamio_vpn_prefix: "10.8.0"
+andamio_vpn_prefix: "10.8.0"  # noqa: var-naming[no-role-prefix] (la comparten dos roles)

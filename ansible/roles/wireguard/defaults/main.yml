@@ -2,7 +2,7 @@
 wireguard_port: 51820
 # Los tres primeros números de la red de la VPN (siempre /24; el servidor es el .1). Con varios
 # servidores, uno distinto en cada uno: si no, sus túneles no pueden estar prendidos a la vez.
-andamio_vpn_prefix: "10.8.0"
+andamio_vpn_prefix: "10.8.0"  # noqa: var-naming[no-role-prefix] (la comparten dos roles)
 # Primer cliente que se crea en un servidor nuevo (el .2), normalmente tu PC.
 wireguard_first_client: mi-pc
 # Dónde queda su configuración en TU máquina (0600: tiene su llave privada).

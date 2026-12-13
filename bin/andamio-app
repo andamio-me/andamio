@@ -74,6 +74,16 @@ print(a.get("repo") or f"{owner}/{name}", a.get("branch") or "main", f"andamio-{
 PY
 }
 step() { printf '\n==> %s\n' "$*"; }
+# git clone con el progreso en una línea (scripts/progress.py). Sin terminal, o desde el panel,
+# callado como siempre. LC_ALL=C: el filtro lee los mensajes de git en inglés. Con pipefail, si git
+# falla, falla esto.
+clone() {
+  if [ -t 2 ] && [ "${ANDAMIO_ASSUME:-}" != default ]; then
+    LC_ALL=C git clone --progress "$@" 2>&1 > /dev/null | "$INFRA/scripts/progress.py" git
+  else
+    git clone -q "$@"
+  fi
+}
 # Las etapas de una acción larga, para el panel (que las muestra como progreso y las esconde de la
 # salida). En la terminal no se imprimen.
 stage() { [ "${ANDAMIO_ASSUME:-}" = default ] && printf '::stage %s\n' "$1"; return 0; }
@@ -319,7 +329,7 @@ app_create() {
     step "$(L "Revisando el repo $repo" "Checking the repo $repo")"
     # La rama que despliega: la principal del repo (main, production…), o --branch.
     [ -n "$branch" ] || branch=$(forge default-branch "$repo")
-    git clone -q --depth 1 --branch "$branch" "$(forge clone-url "$repo")" "$work/repo" \
+    clone --depth 1 --branch "$branch" "$(forge clone-url "$repo")" "$work/repo" \
       || die "$(L "No pude clonar la rama $branch de $repo por SSH" "Couldn't clone branch $branch of $repo over SSH")"
     # Con --dir, la app es esa carpeta: ahí van el Dockerfile y la revisión.
     local src=$work/repo${appdir:+/$appdir}
@@ -1276,7 +1286,7 @@ PY
   CLEANUP="${CLEANUP:-} $work"
   # shellcheck disable=SC2064   # la lista se fija ahora, a propósito
   trap "rm -rf ${CLEANUP}" EXIT
-  git clone -q --depth 1 --branch "$branch" "$(forge clone-url "$repo")" "$work/repo" || die "$(L "No pude clonar $repo ($branch) por SSH" "Couldn't clone $repo ($branch) over SSH")"
+  clone --depth 1 --branch "$branch" "$(forge clone-url "$repo")" "$work/repo" || die "$(L "No pude clonar $repo ($branch) por SSH" "Couldn't clone $repo ($branch) over SSH")"
   [ -f "$work/repo/$newdir/Dockerfile" ] \
     || die "$(L "$repo no tiene $newdir/Dockerfile (agrégalo, o crea la app de nuevo con andamio app create para que te proponga uno)" \
                "$repo has no $newdir/Dockerfile (add it, or create the app again with andamio app create to get one proposed)")"
@@ -1482,7 +1492,7 @@ app_build() {  # app_build <nombre> [<commit>]
   read -r repo br wf <<< "$(app_ci "$INFRA/apps/$name/app.yml" "$name")"
   tmp=$(mktemp -d)
   step "$(L "Código de $repo ($br)" "Code from $repo ($br)")"
-  git clone -q --branch "$br" "$(forge clone-url "$repo")" "$tmp/r" \
+  clone --branch "$br" "$(forge clone-url "$repo")" "$tmp/r" \
     || { rm -rf "$tmp"; die "$(L "No pude clonar $repo ($br)" "Couldn't clone $repo ($br)")"; }
   if ! sha=$(git -C "$tmp/r" rev-parse --verify -q "${ref:-HEAD}^{commit}"); then
     rm -rf "$tmp"; die "$(L "El commit $ref no está en $br de $repo" "Commit $ref isn't in $repo's $br")"
@@ -1495,7 +1505,8 @@ app_build() {  # app_build <nombre> [<commit>]
   git -C "$tmp/r" bundle create "$tmp/app.bundle" "$br" > /dev/null 2>&1 \
     || { rm -rf "$tmp"; die "$(L "No pude empaquetar el código" "Couldn't pack the code")"; }
   step "$(L "Subiendo el código" "Uploading the code") ($(du -h "$tmp/app.bundle" | cut -f1))"
-  if ! ssh "$SERVER" "$SERVER_PULL && /srv/andamio/infra/scripts/build-app.sh $name $sha" < "$tmp/app.bundle"; then
+  if ! "$INFRA/scripts/progress.py" send "$tmp/app.bundle" \
+      | ssh "$SERVER" "$SERVER_PULL && /srv/andamio/infra/scripts/build-app.sh $name $sha"; then
     rm -rf "$tmp"; die "$(L "El servidor no aceptó el build (la causa, arriba)" "The server didn't accept the build (cause above)")"
   fi
   rm -rf "$tmp"
@@ -1652,7 +1663,7 @@ app_migrate_baseline() {
   local repo br wf tmp dirs lines n
   read -r repo br wf <<< "$(app_ci "$f" "$name")"
   tmp=$(mktemp -d)
-  git clone -q --depth 1 --branch "$br" "$(forge clone-url "$repo")" "$tmp/r" \
+  clone --depth 1 --branch "$br" "$(forge clone-url "$repo")" "$tmp/r" \
     || { rm -rf "$tmp"; die "$(L "No pude clonar $repo ($br)" "Couldn't clone $repo ($br)")"; }
   local appdir; appdir=$(awk '$1 == "dir:" {gsub(/"/, "", $2); print $2}' "$f")
   dirs=$(find "$tmp/r/${appdir:-.}" -name node_modules -prune -o -type f -path '*/prisma/migrations/*/migration.sql' -printf '%h\n' \

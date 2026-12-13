@@ -186,7 +186,28 @@ ran_out_of_memory() { step_out | grep -qiE 'exit code: 137|signal: killed|^Kille
 
 # El builder se apaga al terminar: prendido ocupa ~400 MB de RAM sin hacer nada. Su caché vive
 # en un volumen y queda para el próximo build, que lo vuelve a prender solo.
-cleanup() { rm -rf "$SRC" "$SECRETS" "$WORK/src.bundle"; docker buildx stop "$BUILDER" > /dev/null 2>&1 || true; }
+cleanup() {
+  rm -rf "$SRC" "$SECRETS" "$WORK/src.bundle"
+  # El builder es de todas las apps: solo lo apaga quien tiene el turno (si no, cortaría otro build).
+  if [ "$TURN" = 1 ]; then
+    docker buildx stop "$BUILDER" > /dev/null 2>&1 || true
+    TURN=0; exec 8>&-
+  fi
+}
+# Un build a la vez en todo el servidor: comparten el builder y sus límites. Lanzar otro no falla:
+# espera su turno. El candado se suelta solo si el proceso muere.
+TURN=0
+take_turn() {
+  exec 8>> "${WORK%/*}/builder.lock"
+  if ! flock -n 8; then
+    local who; who=$(cat "${WORK%/*}/builder.app" 2> /dev/null || true)
+    step "$(L "En espera de ${who:-otra app}" "Waiting for ${who:-another app}")"
+    flock -w 7200 8 || fail "$(L "otro build lleva más de 2 horas en el servidor" "another build has been running on the server for over 2 hours")"
+    ok
+  fi
+  TURN=1
+  echo "$APP" > "${WORK%/*}/builder.app"
+}
 notify() {
   [ -r /etc/andamio/telegram.env ] || return 0
   ( set -a; . /etc/andamio/telegram.env; set +a; echo "$1" | "$INFRA/scripts/telegram-send.sh" ) > /dev/null 2>&1 || true
@@ -299,6 +320,7 @@ MEM=$(conf ANDAMIO_BUILD_MEMORY); MEM=${MEM:-2560m}
 CPUS=$(conf ANDAMIO_BUILD_CPUS); CPUS=${CPUS:-2}
 [[ $MEM =~ ^[0-9]+[mg]$ ]] || fail "ANDAMIO_BUILD_MEMORY $(L "inválido" "invalid"): $MEM"
 [[ $CPUS =~ ^[1-9][0-9]*$ ]] || fail "ANDAMIO_BUILD_CPUS $(L "inválido" "invalid"): $CPUS"
+take_turn
 want="$BUILDKIT_IMAGE $MEM $CPUS"
 if [ "$(cat "${WORK%/*}/builder" 2> /dev/null)" != "$want" ] || ! docker buildx inspect "$BUILDER" > /dev/null 2>&1; then
   step "Builder ($MEM, $CPUS CPU)"
