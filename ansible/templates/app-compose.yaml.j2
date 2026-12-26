@@ -13,6 +13,22 @@
 {% set mws = (['vpn-only@file'] if app.access | default('vpn') == 'vpn' else [])
              + ([router ~ '-cors@docker'] if app.cors | default([]) else []) -%}
 {% set domains = app.domains | default([]) -%}
+{# Con andamio_tls: cloudflare, el comodín *.DOMINIO ya cubre un subdominio directo del servidor
+   (un nivel): su router no pide certificado propio. El resto de domains: sí (HTTP-01). #}
+{% set zone = andamio_domain | default('') -%}
+{% set covered = [] -%}
+{% set foreign = [] -%}
+{% for d in domains -%}
+{% if (andamio_tls | default('http')) == 'cloudflare' and zone and d.endswith('.' ~ zone) and '.' not in d[:-(zone | length + 1)] -%}
+{% set _ = covered.append(d) -%}
+{% else -%}
+{% set _ = foreign.append(d) -%}
+{% endif -%}
+{% endfor -%}
+{# -own: los domains con certificado propio; si todos están cubiertos por el comodín, todos, sin él.
+   -sub: solo en el caso mixto, los cubiertos aparte (un solo certificado por router: uno que
+   falla no debe tumbar al otro). #}
+{% set own_domains = foreign if (foreign and covered) else domains -%}
 {# Carpetas persistentes (volumes: en app.yml): /srv/andamio/data/apps/<app>/<nombre>, dentro
    del backup. scripts/app-volumes.sh las crea y se las da al usuario de la imagen. #}
 {% set volumes = app.volumes | default([]) -%}
@@ -54,13 +70,25 @@ services:
       # Dominios propios (domains: en app.yml): otro router, con su certificado de Let's
       # Encrypt por HTTP-01 (el comodín del servidor no los cubre). Mismas protecciones.
       - traefik.http.routers.{{ router }}.service={{ router }}
-      - traefik.http.routers.{{ router }}-own.rule={{ '(' if path_rule }}{% for d in domains %}Host(`{{ d }}`){{ ' || ' if not loop.last }}{% endfor %}{{ ')' if path_rule }}{{ path_rule }}
+      - traefik.http.routers.{{ router }}-own.rule={{ '(' if path_rule }}{% for d in own_domains %}Host(`{{ d }}`){{ ' || ' if not loop.last }}{% endfor %}{{ ')' if path_rule }}{{ path_rule }}
 
       - traefik.http.routers.{{ router }}-own.entrypoints=websecure
+{% if foreign %}
       - traefik.http.routers.{{ router }}-own.tls.certresolver=le
+{% endif %}
       - traefik.http.routers.{{ router }}-own.service={{ router }}
 {% if mws %}
       - traefik.http.routers.{{ router }}-own.middlewares={{ mws | join(',') }}
+{% endif %}
+{% if foreign and covered %}
+      # Subdominios directos del servidor: el comodín ya los cubre, sin certificado propio.
+      - traefik.http.routers.{{ router }}-sub.rule={{ '(' if path_rule }}{% for d in covered %}Host(`{{ d }}`){{ ' || ' if not loop.last }}{% endfor %}{{ ')' if path_rule }}{{ path_rule }}
+
+      - traefik.http.routers.{{ router }}-sub.entrypoints=websecure
+      - traefik.http.routers.{{ router }}-sub.service={{ router }}
+{% if mws %}
+      - traefik.http.routers.{{ router }}-sub.middlewares={{ mws | join(',') }}
+{% endif %}
 {% endif %}
 {% endif %}
 {% if app.cors | default([]) %}

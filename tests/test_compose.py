@@ -13,10 +13,11 @@ BASE = {"name": "web", "repo": "Yo/Proyecto", "host": "web", "port": 3000, "acce
         "resources": {"mem": "256m", "cpus": 0.5, "pids": 200}}
 
 
-def render(**app) -> dict:
+def render(tls: str | None = None, zone: str | None = None, **app) -> dict:
     env = jinja2.Environment(keep_trailing_newline=True, trim_blocks=True, lstrip_blocks=True)
     env.filters["to_json"] = json.dumps
-    out = env.from_string(TEMPLATE.read_text()).render(app={**BASE, **app}, andamio_github_owner="yo", andamio_registry="ghcr.io")
+    extra = {k: v for k, v in (("andamio_tls", tls), ("andamio_domain", zone)) if v}
+    out = env.from_string(TEMPLATE.read_text()).render(app={**BASE, **app}, andamio_github_owner="yo", andamio_registry="ghcr.io", **extra)
     return yaml.safe_load(out)
 
 
@@ -49,3 +50,36 @@ def test_apex_without_path_keeps_the_same_rule_text():
     c = render(host="@", domains=["a.com"])
     assert "traefik.http.routers.web.rule=Host(`${DOMAIN}`) || Host(`www.${DOMAIN}`)" in labels(c)
     assert "traefik.http.routers.web-own.rule=Host(`a.com`)" in labels(c)
+
+
+def test_http_mode_asks_a_certificate_for_every_extra_domain():
+    c = render(host="@", domains=["admin.ejemplo.com"], tls="http", zone="ejemplo.com")
+    assert "traefik.http.routers.web-own.rule=Host(`admin.ejemplo.com`)" in labels(c)
+    assert "traefik.http.routers.web-own.tls.certresolver=le" in labels(c)
+    assert not any("web-sub" in x for x in labels(c))
+
+
+def test_cloudflare_mode_covers_a_direct_subdomain_with_the_wildcard():
+    """admin.<dominio> cae bajo *.<dominio>: su router -own no pide certificado, y el principal no cambia."""
+    c = render(host="@", access="vpn", domains=["admin.ejemplo.com"], tls="cloudflare", zone="ejemplo.com")
+    assert "traefik.http.routers.web-own.rule=Host(`admin.ejemplo.com`)" in labels(c)
+    assert not any("web-own.tls" in x for x in labels(c))
+    assert "traefik.http.routers.web.rule=Host(`${DOMAIN}`) || Host(`www.${DOMAIN}`)" in labels(c)
+    assert "traefik.http.routers.web-own.service=web" in labels(c)
+    assert "traefik.http.routers.web-own.middlewares=vpn-only@file" in labels(c)
+
+
+def test_cloudflare_mode_keeps_a_certificate_for_foreign_and_nested_domains():
+    for d in ("api.suempresa.com", "v2.api.ejemplo.com"):
+        c = render(domains=[d], tls="cloudflare", zone="ejemplo.com")
+        assert "traefik.http.routers.web-own.tls.certresolver=le" in labels(c), d
+
+
+def test_cloudflare_mixed_domains_get_separate_routers():
+    """Un certificado por router: el de un dominio ajeno que falla no debe tumbar al subdominio del servidor."""
+    c = render(domains=["admin.ejemplo.com", "api.suempresa.com"], tls="cloudflare", zone="ejemplo.com")
+    assert "traefik.http.routers.web-own.rule=Host(`api.suempresa.com`)" in labels(c)
+    assert "traefik.http.routers.web-own.tls.certresolver=le" in labels(c)
+    assert "traefik.http.routers.web-sub.rule=Host(`admin.ejemplo.com`)" in labels(c)
+    assert not any("web-sub.tls" in x for x in labels(c))
+    assert "traefik.http.routers.web-sub.service=web" in labels(c)

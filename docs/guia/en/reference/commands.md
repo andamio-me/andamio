@@ -44,7 +44,7 @@ one. Spanish names work too: `servidor`, `estado`, `certificado`, `olvidar`.
 | `andamio app secret rm <app> <KEY>` | Removes it |
 | `andamio app secret list <app>` | Names only |
 | `andamio app apply [<app>]` | Applies what's pending on the server; retries a failed deploy |
-| `andamio app domain add\|rm\|list <app> [domain]` | A domain of your own, besides yours |
+| `andamio app domain add\|rm\|list <app> [domain]` | An extra domain: your own (`api.yourcompany.com`) or another subdomain of the server (`admin.yourdomain.com`), without changing the app's host |
 | `andamio app cors add\|rm\|list <app> [origin]` | Frontend hosted elsewhere (Vercel…) |
 | `andamio app volume add\|rm\|list <app> [/data]` | Folder that persists across deploys (backed up) |
 | `andamio app cron add <app> "<schedule>" "<command>" [--name x]` | [Scheduled task](/en/docs/apps/manage/#scheduled-tasks), in your time; notifies if it fails |

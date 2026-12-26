@@ -41,10 +41,29 @@ andamio app domain rm miapp api.suempresa.com
 andamio revisa que el DNS ya apunte a tu servidor antes de pedir el certificado, y te avisa
 si no.
 
-:::note
-Para un subdominio directo del tuyo (`api.tudominio.com`) usa `--host api` al crearla; para
-el dominio raíz, `--host @`. `domain add` te lo sugiere si lo intentas.
-:::
+Al crearla, un subdominio directo del tuyo (`api.tudominio.com`) se pide con `--host api`, y el
+dominio raíz con `--host @`; `app create --domain` te lo sugiere si lo intentas.
+
+## Otro subdominio para la misma app
+
+Una app tiene **un solo host**. Si además necesita responder en otro subdominio del servidor
+(la web en `tudominio.com` y también en `admin.tudominio.com`, con el mismo contenedor),
+agrégalo como dominio extra:
+
+```bash
+andamio app domain add miapp admin.tudominio.com
+```
+
+El host de la app no cambia: `domain add` solo suma un router (`<app>-own`) con las mismas
+protecciones. Se rechaza si ese nombre ya es el host de otra app (o el `www` de una que tiene
+la raíz) o ya es dominio extra de otra. Lo mismo al crear una app con `--host`: no puede
+quedar en un nombre que otra ya tenga como dominio extra.
+
+- En el modo HTTPS `cloudflare`, el certificado comodín `*.tudominio.com` ya lo cubre: no se
+  pide uno propio ni hace falta crear un registro `A`.
+- En el modo `http` se pide un certificado de Let's Encrypt para ese nombre y andamio revisa
+  su DNS, como con cualquier dominio propio.
+- El dominio raíz (`tudominio.com`) no se agrega así: es `--host @`.
 
 ## Privada o pública
 

@@ -275,3 +275,73 @@ def test_ci_snippet_deploys_from_the_repo_branch(fake_copy, env):
     assert "push: { branches: [production] }" in out
     bad = subprocess.run([forge, "ci-runs", "yo/app", "--branch", "a..b"], cwd=fake_copy, env=env, capture_output=True, text=True)
     assert bad.returncode == 2 and "branch" in bad.stderr
+
+
+# ---- Subdominio directo del servidor como dominio extra (domain add) ----
+
+def other_app(copy, env, name: str, **fields: str) -> None:
+    """Una segunda app en la copia, ya commiteada (los comandos piden el árbol limpio)."""
+    body = f"name: {name}\nhost: {fields.pop('host', name)}\nport: 3000\naccess: vpn\n"
+    body += "".join(f"{k}: {v}\n" for k, v in fields.items())
+    (copy / "apps" / name).mkdir()
+    (copy / "apps" / name / "app.yml").write_text(body)
+    git(copy, "add", "-A")
+    git(copy, "commit", "-qm", f"app {name}")
+
+
+def test_domain_add_accepts_a_free_direct_subdomain(fake_copy, env):
+    """Antes: «usa --host admin». Ahora se acepta como dominio extra y sigue al DNS (que aquí no existe)."""
+    r = app(fake_copy, env, "domain", "add", "web", "admin.ejemplo.com")
+    assert "usa --host" not in r.stderr, r.stderr
+    assert "subdominio de este servidor: se agrega como dominio extra" in r.stderr
+    assert "Cancelado" in r.stderr, "llegó hasta la comprobación del DNS"
+    assert git(fake_copy, "status", "--porcelain") == ""
+
+
+def test_domain_add_still_rejects_the_root_domain(fake_copy, env):
+    r = app(fake_copy, env, "domain", "add", "web", "ejemplo.com")
+    assert r.returncode != 0 and "usa --host @" in r.stderr
+
+
+def test_domain_add_rejects_a_host_used_by_another_app(fake_copy, env):
+    other_app(fake_copy, env, "panel", host="admin")
+    r = app(fake_copy, env, "domain", "add", "web", "admin.ejemplo.com")
+    assert r.returncode != 0 and "es el host de otra app (panel)" in r.stderr, r.stderr
+
+
+def test_domain_add_rejects_www_when_an_app_owns_the_root(fake_copy, env):
+    other_app(fake_copy, env, "sitio", host='"@"')
+    r = app(fake_copy, env, "domain", "add", "web", "www.ejemplo.com")
+    assert r.returncode != 0 and "es el host de otra app (sitio)" in r.stderr, r.stderr
+
+
+def test_domain_add_rejects_its_own_host(fake_copy, env):
+    r = app(fake_copy, env, "domain", "add", "web", "web.ejemplo.com")
+    assert r.returncode != 0 and "ya es el host de web" in r.stderr, r.stderr
+
+
+def test_domain_add_rejects_a_domain_another_app_already_has(fake_copy, env):
+    other_app(fake_copy, env, "panel", domains="[admin.ejemplo.com, api.otra.com]")
+    for d in ("admin.ejemplo.com", "api.otra.com"):
+        r = app(fake_copy, env, "domain", "add", "web", d)
+        assert r.returncode != 0 and "ya es un dominio extra de otra app (panel)" in r.stderr, r.stderr
+
+
+def test_create_rejects_a_host_that_is_another_apps_extra_domain(fake_copy, env):
+    other_app(fake_copy, env, "panel", domains="[admin.ejemplo.com]")
+    r = app(fake_copy, env, "create", "nueva", "--host", "admin")
+    assert r.returncode != 0 and "ya es un dominio extra de otra app (panel)" in r.stderr, r.stderr
+    assert not (fake_copy / "apps" / "nueva").exists()
+
+
+def test_create_domain_clashing_with_another_apps_domain_is_rejected(fake_copy, env):
+    other_app(fake_copy, env, "panel", domains="[api.otra.com]")
+    r = app(fake_copy, env, "create", "nueva", "--domain", "api.otra.com")
+    assert r.returncode != 0 and "ya es un dominio extra de otra app (panel)" in r.stderr, r.stderr
+
+
+def test_a_path_lets_two_apps_share_a_host_and_its_extra_domain(fake_copy, env):
+    """Front en / y back en /api comparten host: lo mismo vale para un dominio extra (misma ruta = choque)."""
+    other_app(fake_copy, env, "front", host="admin", path="/api")
+    r = app(fake_copy, env, "domain", "add", "web", "admin.ejemplo.com")
+    assert "es el host de otra app" not in r.stderr, "web va sin ruta, front en /api: no chocan"

@@ -40,10 +40,29 @@ andamio app domain rm myapp api.yourcompany.com
 andamio checks that DNS already points to your server before asking for the certificate,
 and warns you if it doesn't.
 
-:::note
-For a direct subdomain of yours (`api.yourdomain.com`) use `--host api` when creating it;
-for the root domain, `--host @`. `domain add` suggests it if you try.
-:::
+When creating an app, a direct subdomain of yours (`api.yourdomain.com`) is requested with
+`--host api`, and the root domain with `--host @`; `app create --domain` suggests it if you try.
+
+## Another subdomain for the same app
+
+An app has **one host**. If it must also answer on another subdomain of the server (the web
+app on `yourdomain.com` and also on `admin.yourdomain.com`, same container), add it as an extra
+domain:
+
+```bash
+andamio app domain add myapp admin.yourdomain.com
+```
+
+The app's host doesn't change: `domain add` only adds a router (`<app>-own`) with the same
+protections. It is rejected if that name is already another app's host (or the `www` of one
+that owns the root) or already another app's extra domain. The same goes for `app create
+--host`: it can't take a name another app already has as an extra domain.
+
+- With the `cloudflare` HTTPS mode, the `*.yourdomain.com` wildcard certificate already covers
+  it: no certificate of its own is requested and no `A` record is needed.
+- With the `http` mode, a Let's Encrypt certificate is requested for that name and andamio
+  checks its DNS, as with any custom domain.
+- The root domain (`yourdomain.com`) isn't added this way: it is `--host @`.
 
 ## Private or public
 

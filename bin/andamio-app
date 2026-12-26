@@ -298,6 +298,7 @@ app_create() {
   local dir=$INFRA/apps/$name
   [ -e "$dir" ] && die "$(L "Ya existe" "Already exists"): $dir"
   host_free "$host" "$path"
+  for d in "${domains[@]}"; do domain_free "$d" ""; done
   [ -z "$repo" ] && [ -e "$PROJECTS/$name" ] && die "$(L "Ya existe" "Already exists"): $PROJECTS/$name"
   [ -n "$repo" ] || [ -n "$TEMPLATE" ] \
     || die "$(L "Indica el repo de tu app con --repo dueño/nombre (o define andamio_app_template en la config)" \
@@ -619,26 +620,64 @@ valid_watch() {
 }
 
 # Un host (subdominio) es de una sola app, salvo que se repartan rutas: el front en / y el back
-# en /api. Dos apps no pueden tener el mismo host y la misma ruta (o las dos sin ruta).
-host_free() {  # host_free <host> [ruta]
-  python3 - "$LNG" "$1" "${2:-}" "$INFRA"/apps/*/app.yml <<'PY' || exit 1
+# en /api. Dos apps no pueden tener el mismo host y la misma ruta (o las dos sin ruta). El host
+# también cuenta si otra app lo tiene como dominio extra (domains:): serían dos routers de
+# Traefik con el mismo Host.
+#   host_free <host> [ruta]         host de una app nueva (o que cambia de host); "@" = dominio raíz
+#   domain_free <dominio> <app>     dominio extra de <app> (domain add): ¿lo usa otra app?
+host_clash() {  # host_clash <host|dominio> <ruta> <host|extra> [app]
+  python3 - "$LNG" "$DOMAIN" "$1" "$2" "$3" "${4:-}" "$INFRA"/apps/*/app.yml <<'PY' || exit 1
 import sys, yaml
-lng, host, path, files = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+lng, zone, host, path, mode, me, files = sys.argv[1], sys.argv[2].lower(), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7:]
 L = lambda es, en: es if lng == "es" else en
+apps = []
 for f in files:
     try:
-        a = yaml.safe_load(open(f)) or {}
+        apps.append((f, yaml.safe_load(open(f)) or {}))
     except OSError:
         continue
-    if str(a.get("host", "")) == host and str(a.get("path") or "") == path:
-        who = a.get("name", f)
+
+def served(h):
+    """Los nombres que atiende el router principal de un host: "@" también sirve www."""
+    return {zone, "www." + zone} if h == "@" else {f"{h}.{zone}"}
+
+if mode == "extra":
+    mine = next((a for f, a in apps if a.get("name") == me), {})
+    path = str(mine.get("path") or "")
+    wanted = {host.lower()}
+else:
+    wanted = served(host)
+
+def same_path(a):
+    return str(a.get("path") or "") == path
+
+for f, a in apps:
+    who = a.get("name", f)
+    if mode == "host" and str(a.get("host", "")) == host and same_path(a):
         sys.exit("✗ " + L(f"El host '{host}'{' con la ruta ' + path if path else ''} ya lo usa otra app ({who})",
                           f"Host '{host}'{' with path ' + path if path else ''} is already used by another app ({who})")
                  + ("" if path else L(" (otra app puede ir en una ruta del mismo host: --path /api)",
                                       " (another app can take a path on the same host: --path /api)")))
+    if mode == "extra" and who != me and served(str(a.get("host", ""))) & wanted and same_path(a):
+        sys.exit("✗ " + L(f"{host} es el host de otra app ({who}): una app solo tiene un host",
+                          f"{host} is another app's host ({who}): an app has only one host"))
+    if mode == "extra" and who == me and served(str(a.get("host", ""))) & wanted:
+        sys.exit("✗ " + L(f"{host} ya es el host de {me}: no hace falta agregarlo",
+                          f"{host} is already {me}'s host: no need to add it"))
+    if who != me and {str(d).lower() for d in a.get("domains") or []} & wanted and same_path(a):
+        sys.exit("✗ " + L(f"{host if mode == 'extra' else sorted(wanted)[0]} ya es un dominio extra de otra app ({who})",
+                          f"{host if mode == 'extra' else sorted(wanted)[0]} is already another app's extra domain ({who})"))
 PY
 }
+host_free() {  # host_free <host> [ruta]
+  host_clash "$1" "${2:-}" host
+}
+domain_free() {  # domain_free <dominio> <app>
+  host_clash "$1" "" extra "$2"
+}
 
+# valid_domain <dominio> [extra]: con "extra" (domain add) un subdominio directo del servidor vale
+# como dominio extra de la app, sin quitarle su host; al crearla se sugiere --host, que es lo natural.
 valid_domain() {
   local d=${1,,}
   [[ $d =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$ ]] \
@@ -646,7 +685,12 @@ valid_domain() {
   [ "$d" = "$DOMAIN" ] && die "$(L "$d es el dominio del servidor: usa --host @" "$d is the server's domain: use --host @")"
   local sub=${d%".$DOMAIN"}
   if [ "$sub" != "$d" ] && [[ $sub != *.* ]]; then
-    die "$(L "$d es un subdominio directo de este servidor: usa --host $sub" "$d is a direct subdomain of this server: use --host $sub")"
+    if [ "${2:-}" = extra ]; then
+      L "· $d es un subdominio de este servidor: se agrega como dominio extra de la app (su host no cambia)" \
+        "· $d is a subdomain of this server: it is added as an extra domain of the app (its host doesn't change)" >&2
+    else
+      die "$(L "$d es un subdominio directo de este servidor: usa --host $sub" "$d is a direct subdomain of this server: use --host $sub")"
+    fi
   fi
   echo "$d"
 }
@@ -667,6 +711,14 @@ valid_volume() {
   [[ $v =~ ^/(bin|boot|dev|etc|lib|lib64|proc|root|run|sbin|sys|usr|var/run)(/|$) ]] \
     && die "$(L "$v es una carpeta del sistema: usa una propia (ej. /data)" "$v is a system folder: use your own (e.g. /data)")"
   echo "$v"
+}
+# Con el modo cloudflare, el comodín *.DOMINIO ya cubre un subdominio directo del servidor: sin
+# certificado propio que pedir (HTTP-01) ni registro A que exigir; el DNS del servidor lo resuelve.
+covered_by_wildcard() {
+  [ "$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1])).get("andamio_tls") or "http")' \
+    "$INFRA/ansible/group_vars/all.yml")" = cloudflare ] || return 1
+  local sub=${1%".$DOMAIN"}
+  [ "$sub" != "$1" ] && [[ $sub != *.* ]]
 }
 # Avisa si el DNS del dominio no apunta a este servidor (Let's Encrypt fallaría).
 dns_check() {
@@ -715,7 +767,8 @@ app_list_edit() {  # app_list_edit <domains|cors|volumes> <add|rm|list> <app> [v
   fi
   [[ $sub == add || $sub == rm ]] && [ -n "$value" ] || usage
   case $key in
-    domains) value=$(valid_domain "$value") ;;
+    domains) value=$(valid_domain "$value" extra)
+             [ "$sub" = add ] && domain_free "$value" "$name" ;;
     volumes) value=$(valid_volume "$value") ;;
     *) value=$(valid_origin "$value") ;;
   esac
@@ -724,7 +777,7 @@ app_list_edit() {  # app_list_edit <domains|cors|volumes> <add|rm|list> <app> [v
   if [ "$sub" = add ]; then
     printf '%s\n' "${items[@]}" | grep -qx "$value" && die "$(L "$name ya tiene $value" "$name already has $value")"
     items+=("$value")
-    [ "$key" = domains ] && dns_check "$value"
+    [ "$key" = domains ] && ! covered_by_wildcard "$value" && dns_check "$value"
   else
     printf '%s\n' "${items[@]}" | grep -qx "$value" || die "$(L "$name no tiene $value" "$name doesn't have $value")"
     mapfile -t items < <(printf '%s\n' "${items[@]}" | grep -vx "$value" || true)

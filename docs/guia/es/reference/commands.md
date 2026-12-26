@@ -44,7 +44,7 @@ uno. Los nombres en inglés también funcionan: `server`, `status`, `certificate
 | `andamio app secret rm <app> <CLAVE>` | La quita |
 | `andamio app secret list <app>` | Solo los nombres |
 | `andamio app apply [<app>]` | Aplica lo pendiente en el servidor; reintenta un deploy fallido |
-| `andamio app domain add\|rm\|list <app> [dominio]` | Un dominio propio, además del tuyo |
+| `andamio app domain add\|rm\|list <app> [dominio]` | Un dominio extra: propio (`api.suempresa.com`) u otro subdominio del servidor (`admin.tudominio.com`), sin cambiar el host de la app |
 | `andamio app cors add\|rm\|list <app> [origen]` | Frontend en otro lado (Vercel…) |
 | `andamio app volume add\|rm\|list <app> [/data]` | Carpeta que persiste entre deploys (entra al backup) |
 | `andamio app cron add <app> "<horario>" "<comando>" [--name x]` | [Tarea programada](/es/docs/apps/manage/#tareas-programadas), en tu hora; avisa si falla |

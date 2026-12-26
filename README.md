@@ -179,7 +179,8 @@ That's why you create two DNS records once: `example.com` and `*.example.com`. T
 makes every future app point to your server without touching DNS again. A server domain
 can itself be a subdomain (`lab.example.com`) if `example.com` is already used elsewhere.
 For a domain outside your server's (`api.mycompany.com`) or a deeper name (`v2.api.example.com`),
-use `--domain` (or later `app domain add`).
+use `--domain` (or later `app domain add`). `app domain add` also takes another direct subdomain
+of the server (`admin.example.com`) as an extra domain of an app, without changing its host.
 
 Useful flags: `--port` (default: the Dockerfile's `EXPOSE`), `--public` (reachable from the
 internet), `--db` (PostgreSQL), `--redis`, `--host <sub>` or `--host @` (root domain),

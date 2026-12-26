@@ -6681,7 +6681,7 @@ def overview() -> None:
   app create <app> --repo <dueño/repo> [--public] [--db] [--mysql] [--redis] [--host <sub>|@] [--health /ruta]
                                la registra (una vez); desde ahí cada git push a main la despliega
                                {d('URL: <app>.tudominio · --host api → api.tudominio · --host @ → tudominio')}
-                               {d('     otro dominio o más niveles (v2.api.tudominio): app domain add')}
+                               {d('     otro dominio, más niveles (v2.api.tudominio) u otro subdominio para la misma app: app domain add')}
   app list                     todas, con su URL y estado
   app info <app>               su configuración y cómo está ahora (estado, RAM, versión)
   app set <app> --mem 512m     cambiar RAM, CPU, puerto, salud o acceso: un reinicio, sin deploy
@@ -6690,7 +6690,7 @@ def overview() -> None:
   app secret set|rm|list <app> [CLAVE]      variables y secretos (el valor se pide oculto)
                                {d('--later: guarda sin aplicar; después, una vez: app apply <app>')}
   app apply [<app>]            aplica lo pendiente en el servidor (y reintenta un deploy fallido)
-  app domain add|rm|list <app> [dominio]    un dominio propio además de <app>.tudominio
+  app domain add|rm|list <app> [dominio]    un dominio extra además de <app>.tudominio (propio u otro subdominio)
   app cors add|rm|list <app> [origen]       frontend en otro lado (Vercel...)
   app volume add|rm|list <app> [/data]      carpeta que persiste entre deploys (entra al backup)
   app cron add <app> "0 3 * * *" "<comando>"   tarea programada, en tu hora (avisa si falla)
@@ -6729,7 +6729,7 @@ def overview() -> None:
   app create <app> --repo <owner/repo> [--public] [--db] [--mysql] [--redis] [--host <sub>|@] [--health /path]
                                registers it (once); from then on every git push to main deploys it
                                {d('URL: <app>.yourdomain · --host api → api.yourdomain · --host @ → yourdomain')}
-                               {d('     another domain or deeper (v2.api.yourdomain): app domain add')}
+                               {d('     another domain, deeper (v2.api.yourdomain) or another subdomain for the same app: app domain add')}
   app list                     all of them, with URL and status
   app info <app>               its configuration and how it's doing now (status, RAM, version)
   app set <app> --mem 512m     change RAM, CPU, port, health or access: a restart, no deploy
@@ -6738,7 +6738,7 @@ def overview() -> None:
   app secret set|rm|list <app> [KEY]        variables and secrets (the value is asked hidden)
                                {d('--later: save without applying; then, once: app apply <app>')}
   app apply [<app>]            applies what's pending on the server (and retries a failed deploy)
-  app domain add|rm|list <app> [domain]     an own domain besides <app>.yourdomain
+  app domain add|rm|list <app> [domain]     an extra domain besides <app>.yourdomain (own, or another subdomain)
   app cors add|rm|list <app> [origin]       frontend hosted elsewhere (Vercel...)
   app volume add|rm|list <app> [/data]      folder that persists across deploys (backed up)
   app cron add <app> "0 3 * * *" "<command>"   scheduled task, in your time (notifies if it fails)
