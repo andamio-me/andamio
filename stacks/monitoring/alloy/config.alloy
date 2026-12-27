@@ -30,6 +30,12 @@ loki.relabel "journal" {
     source_labels = ["__journal__systemd_unit"]
     target_label  = "unit"
   }
+  // Los logs de contenedores ya llegan por loki.source.docker.
+  rule {
+    source_labels = ["__journal_container_name"]
+    regex         = ".+"
+    action        = "drop"
+  }
 }
 
 loki.source.journal "host" {

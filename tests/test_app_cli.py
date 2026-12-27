@@ -345,3 +345,44 @@ def test_a_path_lets_two_apps_share_a_host_and_its_extra_domain(fake_copy, env):
     other_app(fake_copy, env, "front", host="admin", path="/api")
     r = app(fake_copy, env, "domain", "add", "web", "admin.ejemplo.com")
     assert "es el host de otra app" not in r.stderr, "web va sin ruta, front en /api: no chocan"
+
+
+# ---- Certificado propio por dominio (app domain cert) ----
+
+def pair(tmp_path, name: str, host: str) -> tuple[str, str]:
+    cert, key = tmp_path / f"{name}.pem", tmp_path / f"{name}.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", f"/CN={host}",
+                    "-addext", f"subjectAltName=DNS:{host}", "-keyout", str(key), "-out", str(cert)],
+                   check=True, capture_output=True)
+    return str(cert), str(key)
+
+
+def test_domain_cert_is_validated_before_touching_anything(fake_copy, env, tmp_path):
+    other_app(fake_copy, env, "panel", domains="[admin.ejemplo.com]")
+    cert, key = pair(tmp_path, "bueno", "admin.ejemplo.com")
+    other, other_key = pair(tmp_path, "otro", "otro.ejemplo.com")
+    for args, error in [
+        (["panel", "nada.ejemplo.com", "--cert", cert, "--key", key], "Agrégalo primero"),
+        (["panel", "admin.ejemplo.com", "--cert", "/no/existe", "--key", key], "No puedo leer el certificado"),
+        (["panel", "admin.ejemplo.com", "--cert", key, "--key", key], "no es un certificado PEM"),
+        (["panel", "admin.ejemplo.com", "--cert", cert, "--key", cert], "no es una llave PEM"),
+        (["panel", "admin.ejemplo.com", "--cert", cert, "--key", other_key], "no es la de ese certificado"),
+        (["panel", "admin.ejemplo.com", "--cert", other, "--key", other_key], "no cubre admin.ejemplo.com"),
+        (["panel", "admin.ejemplo.com", "--remove"], "no tiene certificado propio"),
+        (["panel", "admin.ejemplo.com", "--cert", cert, "--key", key], "Cancelado"),
+    ]:
+        r = app(fake_copy, env, "domain", "cert", *args)
+        assert r.returncode != 0 and error in r.stderr, (args, r.stderr)
+        assert "PRIVATE KEY" not in r.stdout + r.stderr, "la llave nunca se muestra"
+        assert git(fake_copy, "status", "--porcelain") == ""
+
+
+def test_domain_rm_refuses_while_the_domain_has_its_own_certificate(fake_copy, env):
+    other_app(fake_copy, env, "panel", domains="[admin.ejemplo.com]", own_certs="[admin.ejemplo.com]")
+    r = app(fake_copy, env, "domain", "rm", "panel", "admin.ejemplo.com")
+    assert r.returncode != 0 and "quítalo primero" in r.stderr, r.stderr
+
+
+def test_logs_since_is_validated(fake_copy, env):
+    r = app(fake_copy, env, "logs", "web", "--since", "ayer; rm -rf /")
+    assert r.returncode != 0 and "Tiempo inválido" in r.stderr

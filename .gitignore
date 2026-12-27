@@ -15,6 +15,8 @@ stacks/proxy/dynamic/middlewares.yml
 stacks/proxy/dynamic/tls.yml
 # Escrito en el servidor por scripts/customer-domains.py
 stacks/proxy/dynamic/customer-domains-*.yml
+# Escrito en el servidor por scripts/own-cert.py (andamio app domain cert)
+stacks/proxy/dynamic/own-cert-*.yml
 
 # Python
 __pycache__/

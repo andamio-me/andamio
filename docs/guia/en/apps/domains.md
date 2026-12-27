@@ -64,6 +64,21 @@ that owns the root) or already another app's extra domain. The same goes for `ap
   checks its DNS, as with any custom domain.
 - The root domain (`yourdomain.com`) isn't added this way: it is `--host @`.
 
+## Your own certificate for one domain
+
+If a domain sits behind a proxy that stops Let's Encrypt from renewing (for example Cloudflare's
+with Access), give it its own certificate (a Cloudflare *Origin Certificate*, with SSL mode *Full
+(strict)*). The domain must already belong to the app:
+
+```bash
+andamio app domain cert myapp admin.yourdomain.com --cert origin.pem --key origin.key
+andamio app domain cert myapp admin.yourdomain.com --remove
+```
+
+The key goes over SSH to `/etc/andamio/tls/own` on the server, never to the repository. To renew it,
+run the command again. Every other domain keeps Let's Encrypt. If you rebuild the server, run it
+again. Delete the `.key` from your computer or keep it in your password manager.
+
 ## Private or public
 
 Without `--public`, the app answers **only inside your VPN**: from the internet it doesn't

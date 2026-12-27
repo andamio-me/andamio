@@ -779,6 +779,9 @@ app_list_edit() {  # app_list_edit <domains|cors|volumes> <add|rm|list> <app> [v
     items+=("$value")
     [ "$key" = domains ] && ! covered_by_wildcard "$value" && dns_check "$value"
   else
+    [ "$key" = domains ] && yaml_get "$f" own_certs | grep -qx -- "$value" \
+      && die "$(L "$value tiene certificado propio: quítalo primero con andamio app domain cert $name $value --remove" \
+                  "$value has its own certificate: remove it first with andamio app domain cert $name $value --remove")"
     printf '%s\n' "${items[@]}" | grep -qx "$value" || die "$(L "$name no tiene $value" "$name doesn't have $value")"
     mapfile -t items < <(printf '%s\n' "${items[@]}" | grep -vx "$value" || true)
   fi
@@ -803,6 +806,96 @@ app_list_edit() {  # app_list_edit <domains|cors|volumes> <add|rm|list> <app> [v
   else
     L "✓ $name: $key $sub $value" "✓ $name: $key $sub $value"
   fi
+  echo
+}
+
+# app domain cert: certificado propio para UN dominio de la app (p. ej. un Cloudflare Origin
+# Certificate para un nombre detrás de Cloudflare Access, donde Let's Encrypt no puede renovar).
+# La llave va de tu PC al servidor por SSH: nunca al repo ni a la pantalla.
+own_cert_check() {  # own_cert_check <dominio> <certificado> <llave>
+  local host=$1 cert=$2 key=$3 a b
+  [ -r "$cert" ] || die "$(L "No puedo leer el certificado $cert" "Can't read the certificate $cert")"
+  [ -r "$key" ] || die "$(L "No puedo leer la llave $key" "Can't read the key $key")"
+  a=$(openssl x509 -in "$cert" -noout -pubkey 2> /dev/null) \
+    || die "$(L "$cert no es un certificado PEM" "$cert is not a PEM certificate")"
+  b=$(openssl pkey -in "$key" -passin pass: -pubout 2> /dev/null) \
+    || die "$(L "$key no es una llave PEM sin contraseña" "$key is not a PEM key without a passphrase")"
+  [ "$a" = "$b" ] || die "$(L "Esa llave no es la de ese certificado" "That key doesn't belong to that certificate")"
+  openssl x509 -in "$cert" -noout -checkend 86400 > /dev/null \
+    || die "$(L "El certificado está vencido o vence hoy" "The certificate is expired or expires today")"
+  openssl x509 -in "$cert" -noout -checkhost "$host" | grep -q "does match certificate" \
+    || die "$(L "El certificado no cubre $host" "The certificate doesn't cover $host")"
+}
+own_cert_server() {  # own_cert_server <install|remove> <dominio> [certificado llave]
+  local action=$1 host=$2 tmp
+  tmp=$(ssh "$SERVER" 'umask 077; mktemp -d') && [[ $tmp =~ ^/[A-Za-z0-9._/-]+$ ]] \
+    || die "$(L "No pude conectarme al servidor" "Couldn't connect to the server")"
+  ssh "$SERVER" "umask 077; cat > $tmp/own-cert.py" < "$INFRA/scripts/own-cert.py"
+  if [ "$action" = install ]; then
+    ssh "$SERVER" "umask 077; cat > $tmp/cert" < "$3"
+    ssh "$SERVER" "umask 077; cat > $tmp/key" < "$4"
+  fi
+  ssh -t "$SERVER" "sudo -p '$(L "Contraseña de sudo del servidor: " "Server sudo password: ")' python3 $tmp/own-cert.py $action $host $tmp; rc=\$?; rm -rf $tmp; exit \$rc" \
+    || die "$(L "No se pudo en el servidor (el detalle está arriba)" "It failed on the server (details above)")"
+}
+own_cert_apply() {  # own_cert_apply <app> <mensaje> [dominios con certificado propio...]
+  local name=$1 msg=$2 f=$INFRA/apps/$1/app.yml; shift 2
+  yaml_list "$f" own_certs "$@"
+  step "$(L "Compose de $name (ansible/apps.yml)" "$name's compose (ansible/apps.yml)")"
+  (cd "$INFRA/ansible" && ansible-playbook apps.yml -e "andamio_only_app=$name" | grep -E 'fatal|ok=')
+  git -C "$INFRA" add "apps/$name"
+  git -C "$INFRA" commit -qm "feat(apps): $name $msg"
+  push_infra
+  step "$(L "Servidor (pide tu contraseña de sudo)" "Server (asks for your sudo password)")"
+  "$INFRA/bin/andamio" _apply "$name"
+}
+app_domain_cert() {  # app_domain_cert <app> <dominio> (--cert <pem> --key <pem> | --remove)
+  local name=${1:-} host=${2:-} cert="" key="" remove=false
+  [ -n "$name" ] && [ -n "$host" ] || usage
+  shift 2
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --cert) cert=${2:?$missing --cert}; shift ;;
+      --key) key=${2:?$missing --key}; shift ;;
+      --remove) remove=true ;;
+      *) die "$(L "Opción desconocida" "Unknown option"): $1" ;;
+    esac
+    shift
+  done
+  valid_name "$name"
+  local f=$INFRA/apps/$name/app.yml
+  [ -f "$f" ] || no_app "$name"
+  host=${host,,}
+  yaml_get "$f" domains | grep -qix -- "$host" \
+    || die "$(L "$name no tiene $host. Agrégalo primero: andamio app domain add $name $host" \
+               "$name doesn't have $host. Add it first: andamio app domain add $name $host")"
+  local current items=() has=false
+  current=$(yaml_get "$f" own_certs)
+  [ -n "$current" ] && mapfile -t items <<< "$current"
+  printf '%s\n' "${items[@]}" | grep -qx -- "$host" && has=true
+  if $remove; then
+    $has || die "$(L "$host no tiene certificado propio" "$host has no certificate of its own")"
+    no_uncommitted
+    confirm "$(L "¿Volver $host a Let's Encrypt?" "Move $host back to Let's Encrypt?")"
+    mapfile -t items < <(printf '%s\n' "${items[@]}" | grep -vx -- "$host" || true)
+    [ -n "${items[0]:-}" ] || items=()
+    # Primero el router vuelve a pedir Let's Encrypt; después se borran los archivos.
+    own_cert_apply "$name" "own cert rm $host" "${items[@]}"
+    own_cert_server remove "$host"
+    return
+  fi
+  [ -n "$cert" ] && [ -n "$key" ] || usage
+  own_cert_check "$host" "$cert" "$key"
+  no_uncommitted
+  confirm "$(L "¿Instalar ese certificado para $host? Si ya tenía uno de Let's Encrypt, Traefik se reinicia unos segundos" \
+               "Install that certificate for $host? If it already had a Let's Encrypt one, Traefik restarts for a few seconds")"
+  own_cert_server install "$host" "$cert" "$key"
+  if ! $has; then
+    own_cert_apply "$name" "own cert $host" "${items[@]}" "$host"
+  fi
+  echo
+  L "✓ https://$host usa tu certificado (el resto de dominios sigue igual)" \
+    "✓ https://$host uses your certificate (every other domain stays the same)"
   echo
 }
 
@@ -1481,11 +1574,28 @@ app_cron() {
   fi
 }
 
+# Desde el journal del servidor: incluye los contenedores que un deploy ya borró.
+app_logs_since() {  # app_logs_since <app> <servicio> <30m|24h|3d>
+  ssh -q "$SERVER" "id -nG | grep -qw systemd-journal || { echo '$(L "Tu usuario no puede leer el journal: corre andamio servidor" "Your user can't read the journal: run andamio server")'; exit 1; }
+match=\$(journalctl -F CONTAINER_NAME 2> /dev/null | grep -E '^$1-$2-[0-9]+\$' | sed 's/^/CONTAINER_NAME=/')
+if [ -z \"\$match\" ]; then echo '$(L "No hay logs de $1 en el journal (lo anterior al cambio solo está en: andamio app logs $1)" "No $1 logs in the journal (older ones are only in: andamio app logs $1)")'; exit 1; fi
+journalctl \$match --since=-$3 --no-pager -o short-iso"
+}
+
 app_logs() {
-  local name=${1:-} service=app; [ -n "$name" ] || usage; valid_name "$name"
+  local name=${1:-} service=app since=""; [ -n "$name" ] || usage; valid_name "$name"
   [ -f "$INFRA/apps/$name/app.yml" ] || no_app "$name"
-  [ "${2:-}" = --worker ] && service=worker
-  [ -z "${2:-}" ] || [ "$2" = --worker ] || die "$(L "Opción desconocida" "Unknown option"): $2"
+  shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --worker) service=worker ;;
+      --since) since=${2:?$missing --since}; shift
+        [[ $since =~ ^[0-9]{1,4}[mhd]$ ]] || die "$(L "Tiempo inválido: $since (ej. 30m, 24h, 3d)" "Invalid time: $since (e.g. 30m, 24h, 3d)")" ;;
+      *) die "$(L "Opción desconocida" "Unknown option"): $1" ;;
+    esac
+    shift
+  done
+  if [ -n "$since" ]; then app_logs_since "$name" "$service" "$since"; return; fi
   # El contenedor más reciente de la app (o de su worker), corriendo o no: con la app caída es
   # cuando más se necesitan sus logs. -f los sigue mientras corra; si está apagada, muestra y sale.
   ssh -t -q "$SERVER" "c=\$(docker ps -aq --filter label=com.docker.compose.project=$name --filter label=com.docker.compose.service=$service --filter label=com.docker.compose.oneoff=False | head -n 1)
@@ -1959,7 +2069,8 @@ case ${1:-} in
   source|fuente) shift; app_source "$@" ;;
   apply | aplicar) shift; app_apply "$@" ;;
   stop|start) app_state "$@" ;;
-  domain) shift; app_list_edit domains "$@" ;;
+  domain) shift
+    if [ "${1:-}" = cert ]; then shift; app_domain_cert "$@"; else app_list_edit domains "$@"; fi ;;
   cors) shift; app_list_edit cors "$@" ;;
   volume | volumen) shift; app_list_edit volumes "$@" ;;
   cron) shift; app_cron "$@" ;;

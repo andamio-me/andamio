@@ -1935,6 +1935,31 @@ def harden_fingerprint(cfg: dict) -> str:
     return h.hexdigest()
 
 
+def daemon_changes(current: str, wanted: str) -> bool:
+    """¿Cambiaría el daemon.json del servidor? Vacío = Docker aún sin configurar: nada que cortar."""
+    import json
+    if not current.strip():
+        return False
+    try:
+        return json.loads(current) != json.loads(wanted)
+    except ValueError:
+        return True
+
+
+def confirm_docker_restart(alias: str) -> None:
+    current = remote(alias, "cat /etc/docker/daemon.json 2>/dev/null || true").stdout
+    if not daemon_changes(current, (ROOT / "host" / "docker" / "daemon.json").read_text()):
+        return
+    note(L("La configuración de Docker cambia y Docker se reinicia. Los contenedores siguen corriendo\n"
+           "(live-restore), pero puede haber unos segundos de corte. Los logs nuevos van al journal:\n"
+           "cada app pasa a él en su próximo deploy.",
+           "Docker's configuration changes and Docker restarts. Containers keep running (live-restore),\n"
+           "but there may be a few seconds of downtime. New logs go to the journal: each app moves to\n"
+           "it on its next deploy."))
+    if not ask_yes(L("¿Reiniciar Docker ahora?", "Restart Docker now?"), False):
+        die(L("Cancelado: no se cambió nada en Docker.", "Cancelled: nothing changed in Docker."))
+
+
 def step_harden(cfg: dict, alias: str, full: bool = False) -> None:
     title(L("5. Endurecimiento: SSH, firewall, fail2ban, parches, Docker y VPN",
             "5. Hardening: SSH, firewall, fail2ban, patches, Docker and VPN"))
@@ -1948,6 +1973,7 @@ def step_harden(cfg: dict, alias: str, full: bool = False) -> None:
             ok(L(f"Sin cambios desde el último ({when}): no lo repito. Para forzarlo: andamio servidor --completo",
                  f"No changes since the last one ({when}): skipped. To force it: andamio server --full"))
             return
+    confirm_docker_restart(alias)
     # Sin marca mientras corre: si falla a medias, la próxima vez se repite completo.
     remote(alias, f"rm -f {HARDEN_MARK}")
     if ansible(["site.yml", "--tags", "base,ssh,firewall,fail2ban,docker,wireguard"], cfg, alias) != 0:
@@ -6686,11 +6712,12 @@ def overview() -> None:
   app info <app>               su configuración y cómo está ahora (estado, RAM, versión)
   app set <app> --mem 512m     cambiar RAM, CPU, puerto, salud o acceso: un reinicio, sin deploy
                                {d('--cpus 1 · --port 8080 · --health /ruta · --public · --vpn · --db-connections 20 · --db-timeout 30s')}
-  app logs <app>               logs en vivo
   app secret set|rm|list <app> [CLAVE]      variables y secretos (el valor se pide oculto)
                                {d('--later: guarda sin aplicar; después, una vez: app apply <app>')}
   app apply [<app>]            aplica lo pendiente en el servidor (y reintenta un deploy fallido)
   app domain add|rm|list <app> [dominio]    un dominio extra además de <app>.tudominio (propio u otro subdominio)
+  app domain cert <app> <dominio> --cert <pem> --key <pem> | --remove    certificado propio para ese dominio
+  app logs <app> [--worker] [--since 3d]    logs; con --since, también de versiones ya reemplazadas
   app cors add|rm|list <app> [origen]       frontend en otro lado (Vercel...)
   app volume add|rm|list <app> [/data]      carpeta que persiste entre deploys (entra al backup)
   app cron add <app> "0 3 * * *" "<comando>"   tarea programada, en tu hora (avisa si falla)
@@ -6734,11 +6761,12 @@ def overview() -> None:
   app info <app>               its configuration and how it's doing now (status, RAM, version)
   app set <app> --mem 512m     change RAM, CPU, port, health or access: a restart, no deploy
                                {d('--cpus 1 · --port 8080 · --health /path · --public · --vpn')}
-  app logs <app>               live logs
   app secret set|rm|list <app> [KEY]        variables and secrets (the value is asked hidden)
                                {d('--later: save without applying; then, once: app apply <app>')}
   app apply [<app>]            applies what's pending on the server (and retries a failed deploy)
   app domain add|rm|list <app> [domain]     an extra domain besides <app>.yourdomain (own, or another subdomain)
+  app domain cert <app> <domain> --cert <pem> --key <pem> | --remove     own certificate for that domain
+  app logs <app> [--worker] [--since 3d]    logs; with --since, including replaced versions
   app cors add|rm|list <app> [origin]       frontend hosted elsewhere (Vercel...)
   app volume add|rm|list <app> [/data]      folder that persists across deploys (backed up)
   app cron add <app> "0 3 * * *" "<command>"   scheduled task, in your time (notifies if it fails)

@@ -51,26 +51,45 @@ record() {  # registra el deploy en la tabla deployments de la app (si la tiene)
   docker run --rm --network data postgres:18.6-alpine psql -q "$url" \
     -c "INSERT INTO deployments (app, version, commit_sha, status) VALUES ('$APP', '$VERSION', '$SHA', '$1')" || true
 }
-# Espera hasta 90 s a que el contenedor esté sano. Sirve para apps de cualquier
+# Cuánto esperar a un contenedor: 90 s, o más si su HEALTHCHECK tarda más en decidir (inicio +
+# intervalo × reintentos + timeout), con tope de 5 min.
+health_limit() {  # health_limit <contenedor>
+  local start=0 interval=0 timeout=0 retries=0 total
+  read -r start interval timeout retries <<< "$(docker inspect -f \
+    '{{with .Config.Healthcheck}}{{.StartPeriod.Seconds}} {{.Interval.Seconds}} {{.Timeout.Seconds}} {{.Retries}}{{end}}' "$1" 2> /dev/null)" || true
+  start=${start%.*} interval=${interval%.*} timeout=${timeout%.*}
+  [ "${interval:-0}" -gt 0 ] || interval=30    # 0 = el valor por defecto de Docker
+  [ "${timeout:-0}" -gt 0 ] || timeout=30
+  [ "${retries:-0}" -gt 0 ] || retries=3
+  total=$(( ${start:-0} + interval * retries + timeout ))
+  [ "$total" -gt 90 ] || total=90
+  [ "$total" -lt 300 ] || total=300
+  echo "$total"
+}
+# Espera a que el contenedor esté sano. Sirve para apps de cualquier
 # lenguaje: no exige herramientas dentro de la imagen. En orden:
 #  1. label andamio.health (de "health:" en app.yml): GET HTTP a esa ruta, desde el
 #     host, a la IP del contenedor en la red proxy y al puerto de Traefik;
 #  2. HEALTHCHECK propio de la imagen;
 #  3. ninguno: sano si lleva 10 s corriendo sin reiniciarse.
+# Si la imagen trae HEALTHCHECK, además hay que esperar a que Docker diga "healthy": mientras
+# está en "starting", Traefik no publica el contenedor. Parar el viejo antes dejaba la app sin
+# ningún backend (404, y los dominios de clientes con "service does not exist").
 wait_healthy() {  # wait_healthy <contenedor>
   local c=$1 path port ip health running restarts up_since=""
   path=$(docker inspect -f '{{index .Config.Labels "andamio.health"}}' "$c" 2>/dev/null || true)
   # El puerto es el mismo que usa Traefik (label ...loadbalancer.server.port).
   port=$(docker inspect "$c" 2>/dev/null | grep -oE '"traefik\.http\.services\.[^"]+\.loadbalancer\.server\.port": "[0-9]+"' \
     | grep -oE '[0-9]+"$' | tr -d '"' | head -n 1)
-  for _ in $(seq 1 45); do
+  local end=$(( SECONDS + $(health_limit "$c") ))
+  while [ "$SECONDS" -lt "$end" ]; do
     read -r health running restarts <<< "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.Running}} {{.RestartCount}}' "$c" 2>/dev/null || echo "gone false 0")"
     [ "$health" = gone ] && return 1
     [ "$health" = unhealthy ] && return 1
     if [ "$running" = true ] && [ "$restarts" = 0 ]; then
       if [ -n "$path" ] && [ -n "$port" ]; then
         ip=$(docker inspect -f '{{with index .NetworkSettings.Networks "proxy"}}{{.IPAddress}}{{end}}' "$c")
-        curl -fsS -m 3 -o /dev/null "http://$ip:$port$path" 2> /dev/null && return 0
+        curl -fsS -m 3 -o /dev/null "http://$ip:$port$path" 2> /dev/null && [ "$health" != starting ] && return 0
       elif [ "$health" = healthy ]; then
         return 0
       elif [ "$health" = none ]; then
@@ -241,6 +260,7 @@ if grep -qx worker <<< "$SERVICES"; then
 fi
 
 if [ -n "$OLD" ]; then
+  sleep 5   # que Traefik ya tenga el contenedor nuevo antes de quitarle el viejo
   echo "==> Apagando la versión anterior"
   docker stop -t 15 $OLD > /dev/null && docker rm $OLD > /dev/null
 fi

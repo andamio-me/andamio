@@ -83,3 +83,19 @@ def test_cloudflare_mixed_domains_get_separate_routers():
     assert "traefik.http.routers.web-sub.rule=Host(`admin.ejemplo.com`)" in labels(c)
     assert not any("web-sub.tls" in x for x in labels(c))
     assert "traefik.http.routers.web-sub.service=web" in labels(c)
+
+
+def test_a_domain_with_its_own_certificate_gets_a_router_without_resolver():
+    c = render(host="@", domains=["admin.ejemplo.com", "api.otra.com"], own_certs=["admin.ejemplo.com"], tls="http", zone="ejemplo.com")
+    assert "traefik.http.routers.web-cert.rule=Host(`admin.ejemplo.com`)" in labels(c)
+    assert "traefik.http.routers.web-cert.tls=true" in labels(c)
+    assert not any("web-cert.tls.certresolver" in x for x in labels(c))
+    assert "traefik.http.routers.web-own.rule=Host(`api.otra.com`)" in labels(c)
+    assert "traefik.http.routers.web-own.tls.certresolver=le" in labels(c)
+
+
+def test_when_the_only_extra_domain_has_its_own_certificate_there_is_no_own_router():
+    c = render(domains=["admin.ejemplo.com"], own_certs=["admin.ejemplo.com"])
+    assert not any("web-own" in x for x in labels(c))
+    assert "traefik.http.routers.web.service=web" in labels(c)
+    assert "traefik.http.routers.web-cert.service=web" in labels(c)

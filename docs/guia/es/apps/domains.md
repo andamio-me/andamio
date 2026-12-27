@@ -65,6 +65,21 @@ quedar en un nombre que otra ya tenga como dominio extra.
   su DNS, como con cualquier dominio propio.
 - El dominio raíz (`tudominio.com`) no se agrega así: es `--host @`.
 
+## Certificado propio para un dominio
+
+Si un dominio está detrás de un proxy que no deja renovar a Let's Encrypt (por ejemplo, el de
+Cloudflare con Access), dale su propio certificado (un *Origin Certificate* de Cloudflare, con SSL
+en modo *Full (strict)*). El dominio tiene que estar ya en la app:
+
+```bash
+andamio app domain cert miapp admin.tudominio.com --cert origin.pem --key origin.key
+andamio app domain cert miapp admin.tudominio.com --remove
+```
+
+La llave va por SSH a `/etc/andamio/tls/own` del servidor; nunca al repositorio. Para renovarlo,
+repite el comando. Los demás dominios siguen con Let's Encrypt. Si reconstruyes el servidor,
+vuelve a correrlo. Borra el `.key` de tu PC o guárdalo en tu gestor de secretos.
+
 ## Privada o pública
 
 Sin `--public`, la app responde **solo dentro de tu VPN**: desde internet ni siquiera

@@ -14,7 +14,24 @@
 #     va por Traefik, que publica 80/443 en 0.0.0.0 de forma explícita (no en [::]: ver stacks/proxy).
 #   no-new-privileges: ningún proceso de un contenedor gana privilegios con binarios setuid
 #     (sudo, su). Un contenedor que de verdad lo necesite: security_opt: [no-new-privileges:false].
-- name: Configuración del daemon (logs rotados, live-restore, puertos locales, sin escalar privilegios)
+- name: Carpeta de configuración del journal
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Journal persistente y con tope (ahí quedan los logs de los contenedores)
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../host/journald/andamio.conf.j2"
+    dest: /etc/systemd/journald.conf.d/50-andamio.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reiniciar el journal
+
+- name: Configuración del daemon (logs al journal, live-restore, puertos locales, sin escalar privilegios)
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../host/docker/daemon.json"
     dest: /etc/docker/daemon.json
@@ -34,5 +51,5 @@
 - name: Usuario de operación en el grupo docker
   ansible.builtin.user:
     name: "{{ andamio_user }}"
-    groups: docker
+    groups: [docker, systemd-journal]   # systemd-journal: andamio app logs --since
     append: true

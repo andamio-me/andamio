@@ -9,6 +9,7 @@ Configuración del sistema operativo (todo lo que vive fuera de Docker).
 | `ssh/00-andamio-hardening.conf` | `/etc/ssh/sshd_config.d/00-andamio-hardening.conf` | `sudo sshd -t && sudo systemctl reload ssh` (verificar con `sudo sshd -T`) |
 | `systemd/ssh.socket.d/override.conf` | `/etc/systemd/system/ssh.socket.d/override.conf` | `sudo systemctl daemon-reload && sudo systemctl restart ssh.socket` (puerto 2222) |
 | `docker/daemon.json` | `/etc/docker/daemon.json` | `sudo dockerd --validate --config-file ...` y `sudo systemctl restart docker` |
+| `journald/andamio.conf.j2` | `/etc/systemd/journald.conf.d/50-andamio.conf` | `sudo systemctl restart systemd-journald` |
 | `apt/52andamio-unattended` | `/etc/apt/apt.conf.d/52andamio-unattended` | Se lee en la próxima ejecución de unattended-upgrades |
 | `sysctl/99-andamio.conf` | `/etc/sysctl.d/99-andamio.conf` | `sudo sysctl --system` |
 | `systemd/cockpit.socket.d/listen.conf` | `/etc/systemd/system/cockpit.socket.d/listen.conf` | `sudo systemctl daemon-reload && sudo systemctl restart cockpit.socket` |

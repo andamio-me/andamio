@@ -12,7 +12,19 @@
 {# Middlewares del router: solo VPN (access: vpn) y CORS (cors: [orígenes]). #}
 {% set mws = (['vpn-only@file'] if app.access | default('vpn') == 'vpn' else [])
              + ([router ~ '-cors@docker'] if app.cors | default([]) else []) -%}
-{% set domains = app.domains | default([]) -%}
+{% set all_domains = app.domains | default([]) -%}
+{# own_certs: dominios con certificado propio (andamio app domain cert). Su router va sin
+   certResolver: Traefik sirve el que está en /etc/andamio/tls/own del servidor. #}
+{% set own_certs = app.own_certs | default([]) -%}
+{% set cert_domains = [] -%}
+{% set domains = [] -%}
+{% for d in all_domains -%}
+{% if d in own_certs -%}
+{% set _ = cert_domains.append(d) -%}
+{% else -%}
+{% set _ = domains.append(d) -%}
+{% endif -%}
+{% endfor -%}
 {# Con andamio_tls: cloudflare, el comodín *.DOMINIO ya cubre un subdominio directo del servidor
    (un nivel): su router no pide certificado propio. El resto de domains: sí (HTTP-01). #}
 {% set zone = andamio_domain | default('') -%}
@@ -66,10 +78,12 @@ services:
       - traefik.http.routers.{{ router }}.middlewares={{ mws | join(',') }}
 {% endif %}
       - traefik.http.services.{{ router }}.loadbalancer.server.port={{ app.port }}
-{% if domains %}
+{% if all_domains %}
       # Dominios propios (domains: en app.yml): otro router, con su certificado de Let's
       # Encrypt por HTTP-01 (el comodín del servidor no los cubre). Mismas protecciones.
       - traefik.http.routers.{{ router }}.service={{ router }}
+{% endif %}
+{% if domains %}
       - traefik.http.routers.{{ router }}-own.rule={{ '(' if path_rule }}{% for d in own_domains %}Host(`{{ d }}`){{ ' || ' if not loop.last }}{% endfor %}{{ ')' if path_rule }}{{ path_rule }}
 
       - traefik.http.routers.{{ router }}-own.entrypoints=websecure
@@ -89,6 +103,17 @@ services:
 {% if mws %}
       - traefik.http.routers.{{ router }}-sub.middlewares={{ mws | join(',') }}
 {% endif %}
+{% endif %}
+{% endif %}
+{% if cert_domains %}
+      # Con certificado propio (own_certs: en app.yml): tls sin certResolver.
+      - traefik.http.routers.{{ router }}-cert.rule={{ '(' if path_rule }}{% for d in cert_domains %}Host(`{{ d }}`){{ ' || ' if not loop.last }}{% endfor %}{{ ')' if path_rule }}{{ path_rule }}
+
+      - traefik.http.routers.{{ router }}-cert.entrypoints=websecure
+      - traefik.http.routers.{{ router }}-cert.tls=true
+      - traefik.http.routers.{{ router }}-cert.service={{ router }}
+{% if mws %}
+      - traefik.http.routers.{{ router }}-cert.middlewares={{ mws | join(',') }}
 {% endif %}
 {% endif %}
 {% if app.cors | default([]) %}

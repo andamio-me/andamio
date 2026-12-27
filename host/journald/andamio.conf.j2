@@ -1,0 +1,9 @@
+# Generado por andamio. Los logs de los contenedores van al journal (daemon.json), así siguen
+# ahí aunque un deploy borre el contenedor.
+[Journal]
+Storage=persistent
+SystemMaxUse={{ andamio_journal_max | default('2G') }}
+MaxRetentionSec={{ andamio_journal_retention | default('30day') }}
+# El límite de ráfaga es por servicio y todos los contenedores entran como docker.service.
+RateLimitIntervalSec=30s
+RateLimitBurst=50000
